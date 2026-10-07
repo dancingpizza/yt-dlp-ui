@@ -15,7 +15,7 @@ class PathTests(unittest.TestCase):
         self.assertLessEqual(len(safe_filename('а' * 400, 'abc')), 150)
 
     def test_redirected_desktop(self):
-        with patch('video_downloader.paths.os.name', 'nt'), patch('video_downloader.paths._windows_desktop', return_value=Path('C:/Users/Мама/OneDrive/Desktop')):
+        with patch('video_downloader.paths.sys.platform', 'win32'), patch('video_downloader.paths._windows_desktop', return_value=Path('C:/Users/Мама/OneDrive/Desktop')):
             self.assertEqual(str(desktop_dir()), 'C:/Users/Мама/OneDrive/Desktop')
 
     def test_private_app_dir(self):

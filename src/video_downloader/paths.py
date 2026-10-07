@@ -28,7 +28,7 @@ def _windows_desktop() -> Path:
 
 
 def desktop_dir() -> Path:
-    return _windows_desktop() if os.name == 'nt' else Path.home() / 'Desktop'
+    return _windows_desktop() if sys.platform == 'win32' else Path.home() / 'Desktop'
 
 
 def app_dir() -> Path:

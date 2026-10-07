@@ -1,0 +1,263 @@
+"""Private, versioned tool downloads. Active versions switch atomically."""
+import contextlib
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Event
+from typing import Callable
+from .state import load_state, save_state
+
+Emit = Callable[[dict], None]
+
+class ComponentError(Exception):
+    pass
+
+class Cancelled(Exception):
+    pass
+
+@dataclass(frozen=True)
+class ComponentPaths:
+    ytdlp: Path
+    ffmpeg: Path
+    ffprobe: Path
+    deno: Path
+
+TOOLS = {
+    'ytdlp': ('yt-dlp/yt-dlp', 'yt-dlp.exe', ('yt-dlp.exe',)),
+    'ffmpeg': ('yt-dlp/FFmpeg-Builds', 'ffmpeg-master-latest-win64-gpl.zip', ('ffmpeg.exe', 'ffprobe.exe')),
+    'deno': ('denoland/deno', 'deno-x86_64-pc-windows-msvc.zip', ('deno.exe',)),
+}
+
+
+def update_due(last_success: float | None, now: float) -> bool:
+    return (not isinstance(last_success, (float, int)) or not math.isfinite(last_success)
+            or now < last_success or now - last_success >= 86400)
+
+
+def check_cancel(cancel: Event) -> None:
+    if cancel.is_set(): raise Cancelled()
+
+
+def request(url: str):
+    if not url.startswith('https://'):
+        raise ComponentError('Небезопасный адрес обновления')
+    return urllib.request.urlopen(urllib.request.Request(url, headers={
+        'User-Agent': 'VideosYouTube/0.1', 'Accept': 'application/vnd.github+json'
+    }), timeout=20)
+
+
+def get_release(repo: str) -> dict:
+    with request(f'https://api.github.com/repos/{repo}/releases/latest') as response:
+        return json.load(response)
+
+
+def download_file(url: str, target: Path, emit: Emit, cancel: Event) -> None:
+    for attempt in range(2):
+        check_cancel(cancel)
+        try:
+            with request(url) as response, target.open('wb') as stream:
+                total = int(response.headers.get('Content-Length', '0'))
+                size = 0
+                last_emit = 0.0
+                while True:
+                    check_cancel(cancel)
+                    chunk = response.read(256 * 1024)
+                    if not chunk: break
+                    stream.write(chunk)
+                    size += len(chunk)
+                    if time.monotonic() - last_emit > .15:
+                        emit({'type': 'progress', 'percent': size * 100 / total if total else None})
+                        last_emit = time.monotonic()
+                if total and size != total: raise ComponentError('Загрузка прервана')
+            return
+        except (OSError, ComponentError):
+            if attempt: raise
+            if cancel.wait(1): raise Cancelled()
+
+
+def safe_extract(archive: Path, target: Path, cancel: Event) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    root = target.resolve()
+    with zipfile.ZipFile(archive) as zipped:
+        for item in zipped.infolist():
+            check_cancel(cancel)
+            normalized = item.filename.replace('\\', '/')
+            dest = (root / normalized).resolve()
+            if not dest.is_relative_to(root) or ':' in normalized or (item.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ComponentError('Некорректный архив обновления')
+            if item.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with zipped.open(item) as source, dest.open('wb') as out:
+                    while chunk := source.read(256 * 1024):
+                        check_cancel(cancel)
+                        out.write(chunk)
+
+
+@contextlib.contextmanager
+def component_lock(root: Path):
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / 'components.lock').open('a+b') as lock:
+        lock.seek(0)
+        lock.write(b'0')
+        lock.flush()
+        lock.seek(0)
+        try:
+            if sys.platform == 'win32':
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ComponentError('Приложение уже открыто. Вернитесь в первое окно.') from exc
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            if sys.platform == 'win32':
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def verify_executable(path: Path) -> None:
+    flag = '-version' if path.name in ('ffmpeg.exe', 'ffprobe.exe') else '--version'
+    result = subprocess.run([str(path), flag], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=20,
+                            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
+    if result.returncode != 0: raise ComponentError('Не удалось проверить обновление')
+
+
+def _checksum(asset: dict, release: dict, folder: Path, emit: Emit, cancel: Event) -> str | None:
+    digest = asset.get('digest') or ''
+    if digest.startswith('sha256:'): return digest[7:]
+    name = asset['name']
+    for candidate in release['assets']:
+        if candidate['name'] in (name + '.sha256sum', 'SHA2-256SUMS', 'checksums.sha256'):
+            dest = folder / 'checksum.txt'
+            download_file(candidate['browser_download_url'], dest, emit, cancel)
+            for line in dest.read_text(encoding='utf-8').splitlines():
+                parts = line.split()
+                if parts and re.fullmatch(r'[a-fA-F0-9]{64}', parts[0]):
+                    if len(parts) == 1 or Path(parts[-1].lstrip('*')).name == name:
+                        return parts[0].lower()
+            raise ComponentError('Не удалось прочитать контрольную сумму обновления')
+    return None
+
+
+class ComponentManager:
+    def __init__(self, root: Path):
+        self.root = root
+        self.state_path = root / 'state.json'
+
+    def current(self) -> ComponentPaths | None:
+        state = load_state(self.state_path)
+        entries = state.get('components')
+        if not isinstance(entries, dict): return None
+        files = {}
+        try:
+            for key, (_, _, expected) in TOOLS.items():
+                record = entries[key]
+                directory = (self.root / record['directory']).resolve()
+                if not directory.is_relative_to(self.root.resolve()): return None
+                for name in expected:
+                    path = directory / name
+                    if not path.is_file(): return None
+                    files[name] = path
+            return ComponentPaths(files['yt-dlp.exe'], files['ffmpeg.exe'], files['ffprobe.exe'], files['deno.exe'])
+        except (KeyError, TypeError, OSError): return None
+
+    def due(self) -> bool:
+        return update_due(load_state(self.state_path).get('last_check'), time.time())
+
+    def ensure_ready(self, emit: Emit, cancel: Event) -> ComponentPaths:
+        current = self.current()
+        if current:
+            try:
+                for path in (current.ytdlp, current.ffmpeg, current.ffprobe, current.deno):
+                    check_cancel(cancel)
+                    verify_executable(path)
+                if not self.due(): return current
+            except (OSError, subprocess.SubprocessError, ComponentError):
+                return self._install(emit, cancel, force=True)
+        return self.check_updates(emit, cancel)
+
+    def check_updates(self, emit: Emit, cancel: Event) -> ComponentPaths:
+        return self._install(emit, cancel)
+
+    def _install(self, emit: Emit, cancel: Event, force: bool = False) -> ComponentPaths:
+        with component_lock(self.root):
+            state = load_state(self.state_path)
+            active = state.get('components', {})
+            if not isinstance(active, dict): active = {}
+            pending = dict(active)
+            for key, (repo, asset_name, expected) in TOOLS.items():
+                check_cancel(cancel)
+                emit({'type': 'status', 'message': {'ytdlp': 'Проверяем инструмент скачивания…',
+                      'ffmpeg': 'Проверяем обработку видео…', 'deno': 'Проверяем поддержку YouTube…'}[key]})
+                release = get_release(repo)
+                asset = next((a for a in release['assets'] if a['name'] == asset_name), None)
+                if not asset: raise ComponentError('Нужный компонент пока недоступен. Попробуйте позже.')
+                version = re.sub(r'[^a-zA-Z0-9._-]', '_', str(release['tag_name'])) + '-' + str(asset['id'])
+                record = active.get(key, {})
+                if not isinstance(record, dict): record = {}
+                directory = self.root / 'components' / key / version
+                if not force and record.get('version') == version and all((directory / name).is_file() for name in expected):
+                    continue
+                emit({'type': 'updating'})
+                emit({'type': 'status', 'message': {'ytdlp': 'Загружаем инструмент скачивания…',
+                      'ffmpeg': 'Загружаем обработку видео…', 'deno': 'Загружаем поддержку YouTube…'}[key]})
+                with tempfile.TemporaryDirectory(prefix='prepare-', dir=self.root) as temp:
+                    staging = Path(temp)
+                    archive = staging / asset_name
+                    checksum = _checksum(asset, release, staging, emit, cancel)
+                    download_file(asset['browser_download_url'], archive, emit, cancel)
+                    if checksum:
+                        with archive.open('rb') as stream:
+                            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+                        if actual != checksum: raise ComponentError('Обновление загрузилось с ошибкой. Попробуйте ещё раз.')
+                    extracted = staging / 'extracted'
+                    if asset_name.endswith('.zip'):
+                        safe_extract(archive, extracted, cancel)
+                    else:
+                        extracted.mkdir()
+                        shutil.copy2(archive, extracted / asset_name)
+                    install = staging / 'install'
+                    install.mkdir()
+                    for name in expected:
+                        matches = list(extracted.rglob(name))
+                        if len(matches) != 1: raise ComponentError('В обновлении отсутствует нужный файл')
+                        shutil.copy2(matches[0], install / name)
+                        check_cancel(cancel)
+                        verify_executable(install / name)
+                    for name in ('LICENSE', 'COPYING', 'NOTICE'):
+                        for source in extracted.rglob('*' + name + '*'):
+                            if source.is_file(): shutil.copy2(source, install / source.name)
+                    # Never modify a directory used by an existing process.
+                    directory.parent.mkdir(parents=True, exist_ok=True)
+                    if directory.exists():
+                        directory = directory.with_name(version + '-' + str(time.time_ns()))
+                    os.replace(install, directory)
+                    pending[key] = {'version': version, 'directory': str(directory.relative_to(self.root))}
+            check_cancel(cancel)
+            state['previous_components'] = active
+            state['components'] = pending
+            state['last_check'] = time.time()
+            save_state(self.state_path, state)
+            paths = self.current()
+            if not paths: raise ComponentError('Не удалось подготовить приложение')
+            emit({'type': 'progress', 'percent': 100})
+            return paths
