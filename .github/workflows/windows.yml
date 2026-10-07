@@ -41,6 +41,8 @@ jobs:
           if (!(Test-Path $compiler)) { throw 'Inno Setup compiler not found on the Windows runner' }
           & $compiler packaging/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify installer music controls
+        run: python tests/installer_music_smoke.py
       - name: Verify installer, shortcuts and uninstall
         run: ./tests/installer_smoke.ps1
       - uses: actions/upload-artifact@v4
