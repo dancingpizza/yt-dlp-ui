@@ -52,9 +52,9 @@ var
   MusicFile: String;
   MusicEnabled: Boolean;
 
-function PlayBackgroundSound(FileName: String; Module: HMODULE; Flags: DWORD): Integer;
+function PlayBackgroundSound(FileName: String; Module: THandle; Flags: Cardinal): Integer;
   external 'PlaySoundW@{sys}\winmm.dll stdcall delayload setuponly';
-function StopBackgroundSound(FileName: UINT_PTR; Module: HMODULE; Flags: DWORD): Integer;
+function StopBackgroundSound(FileName: THandle; Module: THandle; Flags: Cardinal): Integer;
   external 'PlaySoundW@{sys}\winmm.dll stdcall delayload setuponly';
 
 procedure StopMusic;
