@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 import tkinter as tk
 from tkinter import font, ttk
 from urllib.error import URLError
@@ -20,6 +21,8 @@ UPDATE_TEXT = 'Обновляем приложение.\nПожалуйста, �
 def friendly_error(error: Exception) -> str:
     if isinstance(error,VideoError):
         details = error.details.lower()
+        if any(x in details for x in ('no space left', 'disk full', 'not enough space', 'errno 28')):
+            return 'На диске недостаточно места. Освободите место и нажмите «Повторить».'
         if any(x in details for x in ('sign in','login','cookies','private video','members-only')):
             return 'Это видео требует входа в аккаунт. Попробуйте другую ссылку.'
         if any(x in details for x in ('unavailable','not available','removed','404')):
@@ -59,8 +62,16 @@ class App:
     def _build(self):
         root=self.root
         root.title('Videos YouTube')
-        root.geometry('760x610')
-        root.minsize(650,560)
+        asset_root=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[2]))
+        icon_path=asset_root/'assets'/'app-icon-256.png'
+        if icon_path.is_file():
+            self.icon=tk.PhotoImage(file=str(icon_path))
+            root.iconphoto(True,self.icon)
+        scale=max(1.0,float(root.tk.call('tk','scaling')) * 72 / 96) if sys.platform == 'win32' else 1.0
+        available_width=max(650,root.winfo_screenwidth()-80)
+        available_height=max(560,root.winfo_screenheight()-100)
+        root.geometry(f'{min(int(760*scale),available_width)}x{min(int(610*scale),available_height)}')
+        root.minsize(min(int(650*scale),available_width),min(int(560*scale),available_height))
         family='Segoe UI' if sys.platform == 'win32' else 'Helvetica'
         for name in ('TkDefaultFont','TkTextFont','TkMenuFont','TkHeadingFont'):
             font.nametofont(name).configure(family=family,size=14)
@@ -80,7 +91,8 @@ class App:
         outer.pack(fill='both',expand=True)
         outer.columnconfigure(0,weight=1)
         ttk.Label(outer,text='Скачать видео',style='Title.TLabel').grid(row=0,column=0,sticky='w')
-        ttk.Label(outer,text='Скопируйте ссылку на видео и вставьте сюда',style='Hint.TLabel').grid(row=1,column=0,sticky='w',pady=(10,12))
+        self.hint=ttk.Label(outer,text='Скопируйте ссылку на видео и вставьте сюда',style='Hint.TLabel',wraplength=700)
+        self.hint.grid(row=1,column=0,sticky='w',pady=(10,12))
         urlrow=ttk.Frame(outer)
         urlrow.grid(row=2,column=0,sticky='ew')
         urlrow.columnconfigure(0,weight=1)
@@ -123,7 +135,7 @@ class App:
 
     def _resize(self):
         width=max(300,self.root.winfo_width()-60)
-        for widget in (self.info,self.headline,self.detail): widget.configure(wraplength=width)
+        for widget in (self.info,self.headline,self.detail,self.hint,self.footer): widget.configure(wraplength=width)
 
     def _url_changed(self,*args):
         self.state.url=self.url.get()
@@ -249,7 +261,7 @@ class App:
         else:
             self.progress.stop();self.progress.grid_remove();self.detail.configure(text='')
         if self.video and phase in ('choosing','downloading','done','updating','error'):
-            self.info.configure(text=self.video.title)
+            self.info.configure(text=self.video.title if len(self.video.title)<=140 else self.video.title[:137]+'…')
             self.quality.configure(values=[q.label for q in self.video.qualities],state='disabled' if self.state.busy else 'readonly')
             self.quality.current(self.state.quality_index)
             self.quality_frame.grid()
@@ -263,6 +275,8 @@ class App:
             headline='Скачиваем видео. Пожалуйста, подождите.'
             self.stop.configure(state='normal');self.stop.pack(side='left',padx=(12,0))
         else: headline=self.state.message
+        if self.state.message and not self.state.busy and self.state.message != headline:
+            headline=self.state.message + '\n' + headline
         self.headline.configure(text=headline)
         text='Скачать видео' if phase == 'choosing' else 'Повторить' if phase == 'error' else 'Скачать'
         self.main.configure(text=text)

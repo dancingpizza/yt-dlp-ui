@@ -36,7 +36,8 @@ EXE и папку `%LOCALAPPDATA%\VideosYouTube`; скачанные видео 
 После успешного запуска скачайте artifact **Videos-YouTube-Windows**, распакуйте
 ZIP и передайте маме находящийся внутри **Videos YouTube.exe**.
 
-Workflow запускает тесты на Windows, собирает EXE и проверяет, что готовый EXE
+Workflow запускает тесты на Windows (включая реальное скачивание собственного
+короткого видео через локальный HTTP-сервер и проверку изображения и звука), собирает EXE и проверяет, что готовый EXE
 открывает окно и корректно закрывается. Это не заменяет проверку реального
 скачивания и качества изображения на компьютере мамы.
 
@@ -47,7 +48,7 @@ Workflow запускает тесты на Windows, собирает EXE и п�
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-python -m pip install -r packaging/requirements-build.txt
+python -m pip install -r packaging/requirements-build.txt -r packaging/requirements-test.txt
 $env:PYTHONPATH = "src"
 python -m unittest discover -s tests -v
 python -m PyInstaller packaging/windows.spec --clean --noconfirm
@@ -74,3 +75,18 @@ Windows workflow требует их успешного выполнения.
 Диагностика хранит только этап и тип ошибки в `diagnostics.log` в папке приложения,
 без ссылок, cookies и отправки логов куда-либо. Сведения о лицензиях — в
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Проверка интерфейса на этом Mac
+
+`tools/run_macos_preview.py` запускает настоящий интерфейс с локальными
+инструментами из `.venv/bin/yt-dlp`, `.venv/tools/ffmpeg` и `.venv/tools/deno`.
+Этот режим предназначен для разработки; Windows-обновлятор в нём не запускается.
+Нужен Python с Tk. Для создания окружения можно установить
+`packaging/requirements-test.txt` в `.venv`; Deno для macOS загрузить из
+официального релиза, а FFmpeg положить/связать в `.venv/tools/ffmpeg`.
+
+## Иконка
+
+Исходник с прозрачностью: `assets/app-icon.png`. Форматы для сборок:
+`assets/app-icon.ico` (Windows) и `assets/app-icon.icns` (macOS).
+Иконка Windows встроена в EXE и окно приложения.

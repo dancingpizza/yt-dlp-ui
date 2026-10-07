@@ -44,7 +44,7 @@ class DownloadTests(unittest.TestCase):
             with self.assertRaises(VideoError): validate_url(bad)
 
     def test_process_output_and_errors(self):
-        self.assertEqual(run_process([sys.executable,'-c','print("Привет")'], threading.Event()).strip(),'Привет')
+        self.assertEqual(run_process([sys.executable,'-X','utf8','-c','print("Привет")'], threading.Event()).strip(),'Привет')
         with self.assertRaises(VideoError) as caught:
             run_process([sys.executable,'-c','import sys; print("private", file=sys.stderr); sys.exit(2)'], threading.Event())
         self.assertIn('private', caught.exception.details)

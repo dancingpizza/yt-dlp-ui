@@ -24,6 +24,9 @@ def main():
                 if window: break
                 time.sleep(.1)
             if not window: raise RuntimeError('Packaged application did not open its window')
+            api.WaitForInputIdle.argtypes=[wintypes.HANDLE,wintypes.DWORD]
+            if api.WaitForInputIdle(wintypes.HANDLE(process._handle),15000) != 0:
+                raise RuntimeError('Packaged application did not enter its GUI loop')
             api.PostMessageW(window,0x0010,0,0)  # WM_CLOSE; exercises cancellation too
             code=process.wait(timeout=60)
             if code != 0: raise RuntimeError(f'Application exited with {code}')

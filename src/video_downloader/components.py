@@ -166,7 +166,9 @@ class ComponentManager:
 
     def current(self) -> ComponentPaths | None:
         state = load_state(self.state_path)
-        entries = state.get('components')
+        return self._paths_for(state.get('components'))
+
+    def _paths_for(self, entries) -> ComponentPaths | None:
         if not isinstance(entries, dict): return None
         files = {}
         try:
@@ -185,83 +187,137 @@ class ComponentManager:
         return update_due(load_state(self.state_path).get('last_check'), time.time())
 
     def ensure_ready(self, emit: Emit, cancel: Event) -> ComponentPaths:
+        self.last_verified = None
         current = self.current()
+        healthy = False
         if current:
             try:
-                for path in (current.ytdlp, current.ffmpeg, current.ffprobe, current.deno):
-                    check_cancel(cancel)
-                    verify_executable(path)
+                self._verify_paths(current, cancel)
+                healthy = True
                 self.last_verified = current
                 if not self.due(): return current
             except (OSError, subprocess.SubprocessError, ComponentError):
-                return self._install(emit, cancel, force=True)
+                pass
+        if not healthy:
+            with component_lock(self.root):
+                state = load_state(self.state_path)
+                previous = self._paths_for(state.get('previous_components'))
+                if previous:
+                    try:
+                        self._verify_paths(previous, cancel)
+                    except (OSError, subprocess.SubprocessError, ComponentError):
+                        pass
+                    else:
+                        state['components'] = state['previous_components']
+                        state['previous_components'] = {}
+                        state['last_check'] = 0
+                        save_state(self.state_path, state)
+                        self.last_verified = previous
+                        emit({'type': 'status', 'message': 'Восстановили рабочую версию приложения.'})
+                        return previous
+            return self._install(emit, cancel, force=True)
         return self.check_updates(emit, cancel)
+
+    @staticmethod
+    def _verify_paths(paths: ComponentPaths, cancel: Event) -> None:
+        for path in (paths.ytdlp, paths.ffmpeg, paths.ffprobe, paths.deno):
+            check_cancel(cancel)
+            verify_executable(path)
+
+    def prune_versions(self) -> None:
+        # Main holds a separate lifetime lock: only one application can use tools.
+        state = load_state(self.state_path)
+        keep = set()
+        for group in ('components', 'previous_components'):
+            records = state.get(group, {})
+            if isinstance(records, dict):
+                for record in records.values():
+                    if isinstance(record, dict) and isinstance(record.get('directory'), str):
+                        keep.add((self.root / record['directory']).resolve())
+        for staging in self.root.glob('prepare-*'):
+            if staging.is_dir() and not staging.is_symlink():
+                shutil.rmtree(staging, ignore_errors=True)
+        for key in TOOLS:
+            parent = self.root / 'components' / key
+            if parent.is_dir():
+                for folder in parent.iterdir():
+                    if folder.is_dir() and not folder.is_symlink() and folder.resolve() not in keep:
+                        shutil.rmtree(folder, ignore_errors=True)
 
     def check_updates(self, emit: Emit, cancel: Event) -> ComponentPaths:
         return self._install(emit, cancel)
 
     def _install(self, emit: Emit, cancel: Event, force: bool = False) -> ComponentPaths:
         with component_lock(self.root):
-            state = load_state(self.state_path)
-            active = state.get('components', {})
-            if not isinstance(active, dict): active = {}
-            pending = dict(active)
-            for key, (repo, asset_name, expected) in TOOLS.items():
-                check_cancel(cancel)
-                emit({'type': 'status', 'message': {'ytdlp': 'Проверяем инструмент скачивания…',
-                      'ffmpeg': 'Проверяем обработку видео…', 'deno': 'Проверяем поддержку YouTube…'}[key]})
-                release = get_release(repo)
-                asset = next((a for a in release['assets'] if a['name'] == asset_name), None)
-                if not asset: raise ComponentError('Нужный компонент пока недоступен. Попробуйте позже.')
-                version = re.sub(r'[^a-zA-Z0-9._-]', '_', str(release['tag_name'])) + '-' + str(asset['id'])
-                record = active.get(key, {})
-                if not isinstance(record, dict): record = {}
-                directory = self.root / 'components' / key / version
-                if not force and record.get('version') == version and all((directory / name).is_file() for name in expected):
-                    continue
-                emit({'type': 'updating'})
-                emit({'type': 'status', 'message': {'ytdlp': 'Загружаем инструмент скачивания…',
-                      'ffmpeg': 'Загружаем обработку видео…', 'deno': 'Загружаем поддержку YouTube…'}[key]})
-                with tempfile.TemporaryDirectory(prefix='prepare-', dir=self.root) as temp:
-                    staging = Path(temp)
-                    archive = staging / asset_name
-                    checksum = _checksum(asset, release, staging, emit, cancel)
-                    download_file(asset['browser_download_url'], archive, emit, cancel)
-                    if checksum:
-                        with archive.open('rb') as stream:
-                            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
-                        if actual != checksum: raise ComponentError('Обновление загрузилось с ошибкой. Попробуйте ещё раз.')
-                    extracted = staging / 'extracted'
-                    if asset_name.endswith('.zip'):
-                        safe_extract(archive, extracted, cancel)
-                    else:
-                        extracted.mkdir()
-                        shutil.copy2(archive, extracted / asset_name)
-                    install = staging / 'install'
-                    install.mkdir()
-                    for name in expected:
-                        matches = list(extracted.rglob(name))
-                        if len(matches) != 1: raise ComponentError('В обновлении отсутствует нужный файл')
-                        shutil.copy2(matches[0], install / name)
-                        check_cancel(cancel)
-                        verify_executable(install / name)
-                    for name in ('LICENSE', 'COPYING', 'NOTICE'):
-                        for source in extracted.rglob('*' + name + '*'):
-                            if source.is_file(): shutil.copy2(source, install / source.name)
-                    (install / 'manifest.json').write_text(json.dumps({'repo': repo, 'tag': release['tag_name'], 'asset': asset_name, 'url': asset['browser_download_url'], 'sha256': checksum}, indent=2), encoding='utf-8')
-                    # Never modify a directory used by an existing process.
-                    directory.parent.mkdir(parents=True, exist_ok=True)
-                    if directory.exists():
-                        directory = directory.with_name(version + '-' + str(time.time_ns()))
-                    os.replace(install, directory)
-                    pending[key] = {'version': version, 'directory': str(directory.relative_to(self.root))}
+            self.prune_versions()
+            try:
+                return self._install_locked(emit, cancel, force)
+            finally:
+                self.prune_versions()
+
+    def _install_locked(self, emit: Emit, cancel: Event, force: bool) -> ComponentPaths:
+        state = load_state(self.state_path)
+        active = state.get('components', {})
+        if not isinstance(active, dict): active = {}
+        pending = dict(active)
+        for key, (repo, asset_name, expected) in TOOLS.items():
             check_cancel(cancel)
+            emit({'type': 'status', 'message': {'ytdlp': 'Проверяем инструмент скачивания…',
+                  'ffmpeg': 'Проверяем обработку видео…', 'deno': 'Проверяем поддержку YouTube…'}[key]})
+            release = get_release(repo)
+            asset = next((a for a in release['assets'] if a['name'] == asset_name), None)
+            if not asset: raise ComponentError('Нужный компонент пока недоступен. Попробуйте позже.')
+            version = re.sub(r'[^a-zA-Z0-9._-]', '_', str(release['tag_name'])) + '-' + str(asset['id'])
+            record = active.get(key, {})
+            if not isinstance(record, dict): record = {}
+            directory = self.root / 'components' / key / version
+            installed = (self.root / record.get('directory', '')).resolve()
+            if not force and record.get('version') == version and installed.is_relative_to(self.root.resolve()) and all((installed / name).is_file() for name in expected):
+                continue
+            emit({'type': 'updating'})
+            emit({'type': 'status', 'message': {'ytdlp': 'Загружаем инструмент скачивания…',
+                  'ffmpeg': 'Загружаем обработку видео…', 'deno': 'Загружаем поддержку YouTube…'}[key]})
+            with tempfile.TemporaryDirectory(prefix='prepare-', dir=self.root) as temp:
+                staging = Path(temp)
+                archive = staging / asset_name
+                checksum = _checksum(asset, release, staging, emit, cancel)
+                download_file(asset['browser_download_url'], archive, emit, cancel)
+                if checksum:
+                    with archive.open('rb') as stream:
+                        actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+                    if actual != checksum: raise ComponentError('Обновление загрузилось с ошибкой. Попробуйте ещё раз.')
+                extracted = staging / 'extracted'
+                if asset_name.endswith('.zip'):
+                    safe_extract(archive, extracted, cancel)
+                else:
+                    extracted.mkdir()
+                    shutil.copy2(archive, extracted / asset_name)
+                install = staging / 'install'
+                install.mkdir()
+                for name in expected:
+                    matches = list(extracted.rglob(name))
+                    if len(matches) != 1: raise ComponentError('В обновлении отсутствует нужный файл')
+                    shutil.copy2(matches[0], install / name)
+                    check_cancel(cancel)
+                    verify_executable(install / name)
+                for name in ('LICENSE', 'COPYING', 'NOTICE'):
+                    for source in extracted.rglob('*' + name + '*'):
+                        if source.is_file(): shutil.copy2(source, install / source.name)
+                (install / 'manifest.json').write_text(json.dumps({'repo': repo, 'tag': release['tag_name'], 'asset': asset_name, 'url': asset['browser_download_url'], 'sha256': checksum}, indent=2), encoding='utf-8')
+                # Never modify a directory used by an existing process.
+                directory.parent.mkdir(parents=True, exist_ok=True)
+                if directory.exists():
+                    directory = directory.with_name(version + '-' + str(time.time_ns()))
+                os.replace(install, directory)
+                pending[key] = {'version': version, 'directory': str(directory.relative_to(self.root))}
+        check_cancel(cancel)
+        if pending != active:
             state['previous_components'] = active
-            state['components'] = pending
-            state['last_check'] = time.time()
-            save_state(self.state_path, state)
-            paths = self.current()
-            if not paths: raise ComponentError('Не удалось подготовить приложение')
-            emit({'type': 'progress', 'percent': 100})
-            self.last_verified = paths
-            return paths
+        state['components'] = pending
+        state['last_check'] = time.time()
+        save_state(self.state_path, state)
+        paths = self.current()
+        if not paths: raise ComponentError('Не удалось подготовить приложение')
+        emit({'type': 'progress', 'percent': 100})
+        self.last_verified = paths
+        return paths

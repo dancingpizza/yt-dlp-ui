@@ -12,6 +12,7 @@ try:
     import tkinter as tk
     from video_downloader.ui import App
 except ImportError:
+    if os.environ.get('VY_REQUIRE_TK'): raise
     tk = None
 from video_downloader.components import ComponentManager, ComponentPaths, ComponentError
 from video_downloader.downloads import video_from_metadata
@@ -75,14 +76,29 @@ class WindowTests(unittest.TestCase):
         from tkinter import font
         for name in ('TkDefaultFont','TkTextFont','TkMenuFont','TkHeadingFont'):
             font.nametofont(name).configure(size=14)
-        self.root.update()
-        for widget in (self.app.paste,self.app.main,self.app.headline,self.app.footer):
-            self.assertLessEqual(widget.winfo_rootx()+widget.winfo_width(), self.root.winfo_rootx()+self.root.winfo_width())
-            self.assertLessEqual(widget.winfo_rooty()+widget.winfo_height(), self.root.winfo_rooty()+self.root.winfo_height())
+        self.app.video=video_from_metadata({'id':'a','title':'Очень длинное название видео с описанием рецепта ' * 8,'formats':[{'format_id':'22','height':1080,'vcodec':'avc1','acodec':'mp4a','ext':'mp4'}]})
+        for phase in ('choosing','downloading','done'):
+            self.app.state.phase=phase;self.app._render();self.root.update()
+            for widget in (self.app.paste,self.app.main,self.app.headline,self.app.footer):
+                self.assertLessEqual(widget.winfo_rootx()+widget.winfo_width(), self.root.winfo_rootx()+self.root.winfo_width())
+                self.assertLessEqual(widget.winfo_rooty()+widget.winfo_height(), self.root.winfo_rooty()+self.root.winfo_height())
 
     def test_destination_is_russian_desktop_folder(self):
         with patch('video_downloader.ui.desktop_dir', return_value=Path(self.folder.name)/'OneDrive'/'Рабочий стол'):
             self.assertEqual(self.app._destination(), Path(self.folder.name)/'OneDrive'/'Рабочий стол'/'Видео с Ютуба')
+
+    def test_update_warning_is_visible_after_quality_selection(self):
+        self.app.video=video_from_metadata({'id':'a','title':'Рецепт','formats':[{'format_id':'22','height':720,'vcodec':'avc1','acodec':'mp4a','ext':'mp4'}]})
+        self.app.state.phase='choosing';self.app.state.begin('updating')
+        self.app.state.finish_update('Не удалось обновить. Можно продолжить с текущей версией.')
+        self.app._render()
+        self.assertIn('Не удалось обновить',self.app.headline['text'])
+        self.assertEqual(self.app.main['text'],'Скачать видео')
+
+    def test_disk_full_error_explains_recovery(self):
+        from video_downloader.ui import friendly_error
+        from video_downloader.errors import VideoError
+        self.assertIn('Освободите',friendly_error(VideoError('failed','ERROR: No space left on device')))
 
     def test_empty_clipboard_produces_instruction(self):
         with patch.object(self.root, 'clipboard_get', side_effect=tk.TclError('empty')):

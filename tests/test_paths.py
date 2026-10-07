@@ -16,11 +16,11 @@ class PathTests(unittest.TestCase):
 
     def test_redirected_desktop(self):
         with patch('video_downloader.paths.sys.platform', 'win32'), patch('video_downloader.paths._windows_desktop', return_value=Path('C:/Users/Мама/OneDrive/Desktop')):
-            self.assertEqual(str(desktop_dir()), 'C:/Users/Мама/OneDrive/Desktop')
+            self.assertEqual(desktop_dir(), Path('C:/Users/Мама/OneDrive/Desktop'))
 
     def test_private_app_dir(self):
         with patch.dict('os.environ', {'LOCALAPPDATA': '/tmp/мама'}):
-            self.assertEqual(str(app_dir()), '/tmp/мама/VideosYouTube')
+            self.assertEqual(app_dir(), Path('/tmp/мама')/'VideosYouTube')
 
     def test_state_roundtrip_and_corruption(self):
         with tempfile.TemporaryDirectory() as folder:

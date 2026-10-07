@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,7 +84,7 @@ def video_from_metadata(data: dict) -> VideoInfo:
 def base_args(components: ComponentPaths) -> list[str]:
     return [str(components.ytdlp),'--ignore-config','--no-playlist','--encoding','utf-8',
             '--no-js-runtimes','--js-runtimes',f'deno:{components.deno}',
-            '--ffmpeg-location',str(components.ffmpeg.parent),'--no-warnings']
+            '--ffmpeg-location',str(components.ffmpeg),'--no-warnings']
 
 
 def inspect_video(url: str, components: ComponentPaths, cancel: Event) -> VideoInfo:
@@ -131,18 +132,23 @@ def download_video(url: str, video: VideoInfo, quality: Quality, components: Com
         if not source.is_relative_to(folder.resolve()) or not source.is_file() or source.stat().st_size == 0:
             raise VideoError('Не удалось найти готовое видео')
         target=destination/(basename+source.suffix)
-        # Exclusive destination creation prevents two instances overwriting a file.
         try:
-            with target.open('xb') as out, source.open('rb') as inp:
-                while chunk := inp.read(1024*1024):
-                    check_cancel(cancel)
-                    out.write(chunk)
-                out.flush()
-                os.fsync(out.fileno())
+            publish_completed(source,target,cancel)
         except FileExistsError:
             raise VideoError('Это видео уже скачано. Нажмите «Открыть папку с видео».') from None
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
         emit({'type':'progress','percent':100})
         return target
+
+
+def publish_completed(source: Path, target: Path, cancel: Event) -> None:
+    check_cancel(cancel)
+    with source.open('rb+') as stream:
+        os.fsync(stream.fileno())
+    check_cancel(cancel)
+    if sys.platform == 'win32':
+        # Windows rename is atomic on the same filesystem and refuses overwrite.
+        os.rename(source,target)
+    else:
+        # POSIX rename would overwrite; hard-link publication is atomic/exclusive.
+        os.link(source,target)
+        source.unlink()

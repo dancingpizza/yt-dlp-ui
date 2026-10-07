@@ -10,7 +10,7 @@ def main():
             ctypes.WinDLL('user32').SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         except (OSError,AttributeError): pass
     from .paths import app_dir
-    from .components import ComponentManager
+    from .components import ComponentManager, ComponentError, component_lock
     from .ui import App
     import tkinter as tk
     root=tk.Tk()
@@ -18,8 +18,13 @@ def main():
         folder=app_dir();folder.mkdir(parents=True,exist_ok=True)
         handler=RotatingFileHandler(folder/'diagnostics.log',maxBytes=256*1024,backupCount=1,encoding='utf-8')
         logging.basicConfig(level=logging.WARNING,handlers=[handler],format='%(asctime)s %(message)s')
-        App(root,ComponentManager(folder))
-        root.mainloop()
+        with component_lock(folder / 'session'):
+            App(root,ComponentManager(folder))
+            root.mainloop()
+    except ComponentError as exc:
+        from tkinter import messagebox
+        messagebox.showinfo('Videos YouTube',str(exc),parent=root)
+        root.destroy()
     except OSError:
         from tkinter import messagebox
         messagebox.showerror('Videos YouTube','Не удалось открыть папку приложения. Проверьте права доступа.',parent=root)
