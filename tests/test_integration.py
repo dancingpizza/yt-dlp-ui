@@ -47,7 +47,7 @@ class RealToolsTests(unittest.TestCase):
         ffmpeg=Path(os.environ['VY_FFMPEG']).resolve()
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)
-            subprocess.run([str(ffmpeg),'-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-t','1','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-f','dash',str(root/'clip.mpd')],check=True,timeout=30)
+            subprocess.run([str(ffmpeg),'-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc=size=160x90:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-t','1','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-f','dash','clip.mpd'],cwd=root,check=True,timeout=30)
             class Handler(http.server.SimpleHTTPRequestHandler):
                 def log_message(self,*args): pass
             server=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Handler,directory=str(root)))

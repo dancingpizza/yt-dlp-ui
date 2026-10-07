@@ -77,6 +77,7 @@ class App:
         available_height=max(560,root.winfo_screenheight()-100)
         root.geometry(f'{min(int(760*scale),available_width)}x{min(int(610*scale),available_height)}')
         root.minsize(min(int(650*scale),available_width),min(int(560*scale),available_height))
+        self.available_height=available_height
         family='Segoe UI' if sys.platform == 'win32' else 'Helvetica'
         for name in ('TkDefaultFont','TkTextFont','TkMenuFont','TkHeadingFont'):
             font.nametofont(name).configure(family=family,size=14)
@@ -138,6 +139,7 @@ class App:
         outer.rowconfigure(9,weight=1)
         self.footer=ttk.Label(outer,text='Видео появится на рабочем столе\nв папке «Видео с Ютуба»',style='Hint.TLabel')
         self.footer.grid(row=10,column=0,sticky='sw',pady=(12,0))
+        self.outer=outer
         root.bind('<Return>',lambda event:self._main() if event.widget != self.paste and event.widget != self.open_button else None)
         root.bind('<Configure>',lambda event:self._resize() if event.widget == root else None)
         self.entry.focus_set()
@@ -146,6 +148,20 @@ class App:
     def _resize(self):
         width=max(300,self.root.winfo_width()-60)
         for widget in (self.info,self.headline,self.detail,self.hint,self.footer): widget.configure(wraplength=width)
+        self._fit_height()
+
+    def _fit_height(self):
+        if self.root.winfo_width()<100: return
+        self.root.update_idletasks()
+        requested=self.root.winfo_reqheight()
+        # Reduce empty margins on short screens while keeping the text size.
+        if requested>self.available_height:
+            self.outer.configure(padding=(28,12))
+            self.footer.grid_configure(pady=(4,0))
+            self.root.update_idletasks()
+            requested=self.root.winfo_reqheight()
+        if requested>self.root.winfo_height():
+            self.root.geometry(f'{self.root.winfo_width()}x{min(requested,self.available_height)}')
 
     def _url_changed(self,*args):
         self.state.url=self.url.get()
@@ -292,10 +308,7 @@ class App:
             else:
                 self.audio_label.grid_remove();self.audio.grid_remove()
             self.quality_frame.grid()
-            self.root.update_idletasks()
-            requested=self.root.winfo_reqheight()
-            if requested>self.root.winfo_height():
-                self.root.geometry(f'{self.root.winfo_width()}x{min(requested,self.root.winfo_screenheight()-80)}')
+            self._fit_height()
         else:
             self.info.configure(text='');self.quality_frame.grid_remove()
         if phase == 'preparing': headline='Подготавливаем приложение.\nПожалуйста, подождите — обычно это занимает несколько минут.'
