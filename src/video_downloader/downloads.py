@@ -3,7 +3,7 @@ import os
 import re
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Event
 from urllib.parse import urlsplit
@@ -20,11 +20,26 @@ class Quality:
     compatible: bool
 
 @dataclass(frozen=True)
+class AudioTrack:
+    language: str
+    label: str
+    original: bool
+    qualities: list[Quality]
+    recommended_index: int
+
+@dataclass(frozen=True)
 class VideoInfo:
     id: str
     title: str
     qualities: list[Quality]
     recommended_index: int
+    audio_tracks: list[AudioTrack] = field(default_factory=list)
+    recommended_audio_index: int = 0
+
+
+def select_audio_track(video: VideoInfo, index: int) -> VideoInfo:
+    track = video.audio_tracks[index]
+    return replace(video, qualities=track.qualities, recommended_index=track.recommended_index)
 
 
 def validate_url(url: str) -> str:
@@ -46,13 +61,51 @@ def video_from_metadata(data: dict) -> VideoInfo:
         raise VideoError('Трансляция ещё идёт. Попробуйте скачать видео после её завершения.')
     formats = [f for f in data.get('formats',[]) if not f.get('has_drm')
                and re.fullmatch(r'[\w.-]+',str(f.get('format_id','')))]
-    audios = [f for f in formats if f.get('vcodec') == 'none' and f.get('acodec') not in (None,'none')]
+    def audio_key(f):
+        language = str(f.get('language') or 'unknown')
+        note = str(f.get('format_note') or '').lower()
+        descriptive = language.endswith('-desc') or 'descriptive' in note or (f.get('language_preference') or 0) <= -10
+        original = not descriptive and ((f.get('language_preference') or 0) >= 10 or bool(re.search(r'\boriginal\b', note)))
+        return (language.removesuffix('-desc'), descriptive, original)
+
+    groups = {}
+    for f in formats:
+        if f.get('acodec') not in (None, 'none'):
+            groups.setdefault(audio_key(f), []).append(f)
+    video_only = [f for f in formats if f.get('acodec') in (None, 'none')]
+    names = {'ru':'Русский', 'en':'Английский', 'uk':'Украинский', 'de':'Немецкий',
+             'fr':'Французский', 'es':'Испанский', 'pt':'Португальский', 'it':'Итальянский',
+             'ja':'Японский', 'ko':'Корейский', 'zh':'Китайский', 'ar':'Арабский',
+             'hi':'Хинди', 'unknown':'Звук видео'}
+    tracks, priorities = [], []
+    for (language, descriptive, original), audio_formats in groups.items():
+        preference = max((f.get('language_preference') or 0 for f in audio_formats), default=0)
+        label = names.get(language, names.get(language.split('-')[0], language))
+        if original: label += ' — оригинал'
+        if descriptive: label += ' — аудиоописание'
+        elif not original and (language, False, True) in groups: label += ' — другая озвучка'
+        try:
+            qualities, recommended = qualities_for_formats(video_only + audio_formats, audio_formats)
+        except VideoError:
+            continue
+        tracks.append(AudioTrack(language, label, original, qualities, recommended))
+        priorities.append((not descriptive, original, language == data.get('language'), preference))
+    if not tracks:
+        raise VideoError('Не удалось найти видео со звуком. Возможно, оно недоступно.')
+    default = max(range(len(tracks)), key=lambda i: priorities[i])
+    track = tracks[default]
+    return VideoInfo(str(data.get('id') or 'video'), str(data.get('title') or 'Видео'),
+                     track.qualities, track.recommended_index, tracks, default)
+
+
+def qualities_for_formats(video_formats: list[dict], audio_formats: list[dict]) -> tuple[list[Quality], int]:
+    audios = [f for f in audio_formats if f.get('vcodec') == 'none' and f.get('acodec') not in (None,'none')]
     def rank(f): return (f.get('abr') or 0, f.get('tbr') or 0, f.get('fps') or 0)
     compatible_audio = [f for f in audios if str(f.get('acodec','')).startswith(('mp4a','aac'))]
     best_audio = max(audios,key=rank,default=None)
     aac = max(compatible_audio,key=rank,default=None)
     by_height = {}
-    for f in formats:
+    for f in video_formats:
         height = f.get('height')
         if not isinstance(height,(int,float)) or height <= 0 or f.get('vcodec') in (None,'none'): continue
         combined = f.get('acodec') not in (None,'none')
@@ -78,7 +131,7 @@ def video_from_metadata(data: dict) -> VideoInfo:
     recommended = next(i for i,q in enumerate(qualities) if q.height == recommended_height)
     q = qualities[recommended]
     qualities[recommended] = Quality(q.height,q.label + ' — рекомендуется',q.selector,q.compatible)
-    return VideoInfo(str(data.get('id') or 'video'),str(data.get('title') or 'Видео'),qualities,recommended)
+    return qualities, recommended
 
 
 def base_args(components: ComponentPaths) -> list[str]:

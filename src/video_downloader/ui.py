@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import font, ttk
 from urllib.error import URLError
 from .components import Cancelled, ComponentError, ComponentManager
-from .downloads import inspect_video, download_video, validate_url
+from .downloads import inspect_video, download_video, validate_url, select_audio_track
 from .errors import VideoError
 from .paths import desktop_dir
 from .ui_state import ViewState
@@ -111,6 +111,11 @@ class App:
         self.quality=ttk.Combobox(self.quality_frame,state='readonly',font=(family,14))
         self.quality.grid(row=1,column=0,sticky='ew')
         self.quality.bind('<<ComboboxSelected>>',lambda e:self._quality_selected())
+        self.audio_label=ttk.Label(self.quality_frame,text='Звуковая дорожка')
+        self.audio_label.grid(row=2,column=0,sticky='w',pady=(12,6))
+        self.audio=ttk.Combobox(self.quality_frame,state='readonly',font=(family,14))
+        self.audio.grid(row=3,column=0,sticky='ew')
+        self.audio.bind('<<ComboboxSelected>>',lambda e:self._audio_selected())
         self.quality_frame.grid_remove()
         actions=ttk.Frame(outer)
         actions.grid(row=5,column=0,sticky='ew',pady=20)
@@ -149,6 +154,16 @@ class App:
 
     def _quality_selected(self): self.state.quality_index=self.quality.current()
 
+    def _audio_selected(self):
+        if self.state.busy or not self.video: return
+        index=self.audio.current()
+        if not 0 <= index < len(self.video.audio_tracks): return
+        height=self.video.qualities[self.state.quality_index].height
+        self.video=select_audio_track(self.video,index)
+        self.state.audio_index=index
+        self.state.quality_index=next((i for i,q in enumerate(self.video.qualities) if q.height==height),self.video.recommended_index)
+        self._render()
+
     def _paste(self):
         try:
             text=self.root.clipboard_get().strip()
@@ -185,7 +200,7 @@ class App:
         if self.state.busy or (self.worker and self.worker.is_alive()): return
         if self.state.retry == 'prepare' or not self.components:
             self._prepare(); return
-        if self.video and self.state.phase == 'choosing':
+        if self.video and (self.state.phase == 'choosing' or self.state.retry == 'download'):
             index=self.quality.current()
             if not 0 <= index < len(self.video.qualities): return
             url=self.url.get(); video=self.video; quality=video.qualities[index]
@@ -224,6 +239,7 @@ class App:
                     elif event['operation'] == 'inspect':
                         self.video=event['result'];self.state.phase='choosing'
                         self.state.quality_index=self.video.recommended_index
+                        self.state.audio_index=self.video.recommended_audio_index
                     else:
                         self.result=event['result'];self.state.phase='done';self.state.message='Видео скачано!'
                     self._render()
@@ -264,7 +280,17 @@ class App:
             self.info.configure(text=self.video.title if len(self.video.title)<=140 else self.video.title[:137]+'…')
             self.quality.configure(values=[q.label for q in self.video.qualities],state='disabled' if self.state.busy else 'readonly')
             self.quality.current(self.state.quality_index)
+            if len(self.video.audio_tracks)>1:
+                self.audio.configure(values=[t.label for t in self.video.audio_tracks],state='disabled' if self.state.busy else 'readonly')
+                self.audio.current(self.state.audio_index)
+                self.audio_label.grid();self.audio.grid()
+            else:
+                self.audio_label.grid_remove();self.audio.grid_remove()
             self.quality_frame.grid()
+            self.root.update_idletasks()
+            requested=self.root.winfo_reqheight()
+            if requested>self.root.winfo_height():
+                self.root.geometry(f'{self.root.winfo_width()}x{min(requested,self.root.winfo_screenheight()-80)}')
         else:
             self.info.configure(text='');self.quality_frame.grid_remove()
         if phase == 'preparing': headline='Подготавливаем приложение.\nПожалуйста, подождите — обычно это занимает несколько минут.'

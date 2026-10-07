@@ -7,6 +7,7 @@ class ViewState:
     phase: str = 'idle'
     url: str = ''
     quality_index: int = 0
+    audio_index: int = 0
     message: str = ''
     retry: str | None = None
     _resume: str = 'idle'

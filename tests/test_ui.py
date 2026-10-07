@@ -24,7 +24,7 @@ class WindowTests(unittest.TestCase):
         except tk.TclError as exc:
             if os.environ.get('VY_REQUIRE_TK'): raise
             self.skipTest(str(exc).splitlines()[0])
-        if self._testMethodName == 'test_large_text_layout_keeps_actions_inside_window':
+        if self._testMethodName.startswith('test_large_text_layout'):
             self.root.tk.call('tk','scaling',2.67)
         self.folder=tempfile.TemporaryDirectory()
         self.manager=ComponentManager(Path(self.folder.name))
@@ -62,6 +62,41 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.app.url.get(),'https://example.com/a')
         self.assertEqual(self.app.quality.current(),0)
 
+    def test_audio_choice_changes_download_and_survives_update(self):
+        from test_audio import multilingual
+        self.app.url.set('https://example.com/a')
+        video=video_from_metadata(multilingual())
+        with patch('video_downloader.ui.inspect_video',return_value=video):
+            self.app.main.invoke()
+            self.pump(lambda:self.app.state.phase=='choosing')
+        self.assertIn('оригинал',self.app.audio.get())
+        self.assertTrue(self.app.audio.winfo_ismapped())
+        english=next(i for i,t in enumerate(video.audio_tracks) if t.language=='en')
+        self.app.audio.current(english);self.app._audio_selected()
+        self.app._prepare();self.pump(lambda:self.app.state.phase=='choosing')
+        self.assertEqual(self.app.audio.current(),english)
+        with patch('video_downloader.ui.download_video',return_value=Path(self.folder.name)/'video.mp4') as download:
+            self.app.main.invoke();self.pump(lambda:self.app.state.phase=='done')
+        self.assertEqual(download.call_args.args[2].selector,'137+en-audio')
+
+    def test_retry_download_preserves_selected_audio(self):
+        from test_audio import multilingual
+        self.app.video=video_from_metadata(multilingual())
+        self.app.url.set('https://example.com/a')
+        self.app.video=video_from_metadata(multilingual())
+        self.app.state.phase='choosing';self.app._render()
+        english=next(i for i,t in enumerate(self.app.video.audio_tracks) if t.language=='en')
+        self.app.audio.current(english);self.app._audio_selected()
+        self.app.state.fail('Ошибка сети','download');self.app._render()
+        with patch('video_downloader.ui.download_video',return_value=Path(self.folder.name)/'video.mp4') as download:
+            self.app.main.invoke();self.pump(lambda:self.app.state.phase=='done')
+        self.assertEqual(download.call_args.args[2].selector,'137+en-audio')
+
+    def test_single_audio_control_is_hidden(self):
+        self.app.video=video_from_metadata({'formats':[{'format_id':'22','height':720,'vcodec':'avc1','acodec':'mp4a'}]})
+        self.app.state.phase='choosing';self.app._render();self.root.update()
+        self.assertFalse(self.app.audio.winfo_ismapped())
+
     def test_update_failure_allows_verified_version(self):
         self.manager.last_verified=self.paths
         with patch.object(self.manager,'ensure_ready',side_effect=ComponentError('offline')), self.assertLogs('video_downloader.ui', level='WARNING'):
@@ -82,6 +117,15 @@ class WindowTests(unittest.TestCase):
             for widget in (self.app.paste,self.app.main,self.app.headline,self.app.footer):
                 self.assertLessEqual(widget.winfo_rootx()+widget.winfo_width(), self.root.winfo_rootx()+self.root.winfo_width())
                 self.assertLessEqual(widget.winfo_rooty()+widget.winfo_height(), self.root.winfo_rooty()+self.root.winfo_height())
+
+    def test_large_text_layout_with_audio_keeps_actions_visible(self):
+        from test_audio import multilingual
+        data=multilingual();data['title']='Очень длинное название видео ' * 8
+        self.app.video=video_from_metadata(data)
+        self.app.state.audio_index=self.app.video.recommended_audio_index
+        self.app.state.phase='choosing';self.app._render();self.root.update()
+        for widget in (self.app.audio,self.app.main,self.app.headline,self.app.footer):
+            self.assertLessEqual(widget.winfo_rooty()+widget.winfo_height(),self.root.winfo_rooty()+self.root.winfo_height())
 
     def test_destination_is_russian_desktop_folder(self):
         with patch('video_downloader.ui.desktop_dir', return_value=Path(self.folder.name)/'OneDrive'/'Рабочий стол'):
