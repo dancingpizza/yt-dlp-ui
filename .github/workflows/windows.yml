@@ -55,3 +55,9 @@ jobs:
           path: dist/Videos YouTube Setup.exe
           if-no-files-found: error
           retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Installer-Diagnostics
+          path: dist/installer-diagnostics/*
+          if-no-files-found: ignore

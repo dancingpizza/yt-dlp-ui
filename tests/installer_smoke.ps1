@@ -24,7 +24,15 @@ function Assert-InstalledApplication {
     foreach ($link in $links) {
         if (!(Test-Path $link)) { throw "Shortcut missing: $link" }
         $shortcut = $shell.CreateShortcut($link)
-        if ($shortcut.TargetPath -ne $exe) { throw "Wrong shortcut target: $($shortcut.TargetPath)" }
+        if ($shortcut.TargetPath -ne $exe) {
+            $explorer = New-Object -ComObject Shell.Application
+            $item = $explorer.NameSpace([IO.Path]::GetDirectoryName($link)).ParseName([IO.Path]::GetFileName($link))
+            $shellTarget = $item.GetLink.Path
+            Write-Host "Shortcut diagnostics: link=$link; bytes=$((Get-Item $link).Length); WScript=$($shortcut.TargetPath); Shell=$shellTarget; expected=$exe"
+            New-Item -ItemType Directory -Path 'dist/installer-diagnostics' -Force | Out-Null
+            Copy-Item $link ('dist/installer-diagnostics/' + [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($link)) + '.lnk')
+            throw 'Wrong shortcut target'
+        }
         if ($shortcut.WorkingDirectory -ne $app) { throw 'Wrong shortcut working directory' }
     }
     python tests/windows_smoke.py $exe
