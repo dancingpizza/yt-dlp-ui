@@ -7,6 +7,11 @@ import sys
 def main():
     if sys.platform == 'win32':
         try:
+            shell=ctypes.WinDLL('shell32')
+            shell.SetCurrentProcessExplicitAppUserModelID.argtypes=[ctypes.c_wchar_p]
+            shell.SetCurrentProcessExplicitAppUserModelID('VideosYouTube.Downloader')
+        except (OSError,AttributeError): pass
+        try:
             ctypes.WinDLL('user32').SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         except (OSError,AttributeError): pass
     from .paths import app_dir

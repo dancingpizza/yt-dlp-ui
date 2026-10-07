@@ -4,18 +4,19 @@ from ctypes import wintypes
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 
 
-def main():
+def main(executable=None):
     api=ctypes.WinDLL('user32',use_last_error=True)
     api.FindWindowW.argtypes=[wintypes.LPCWSTR,wintypes.LPCWSTR]
     api.FindWindowW.restype=wintypes.HWND
     api.PostMessageW.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM]
     with tempfile.TemporaryDirectory() as folder:
         env=dict(os.environ,LOCALAPPDATA=folder)
-        process=subprocess.Popen([str(Path('dist/Videos YouTube.exe').resolve())],env=env)
+        process=subprocess.Popen([str(Path(executable or 'dist/Videos YouTube.exe').resolve())],env=env)
         try:
             deadline=time.monotonic()+30
             window=None
@@ -35,4 +36,4 @@ def main():
             if process.poll() is None:
                 subprocess.run(['taskkill','/PID',str(process.pid),'/T','/F'],check=False)
 
-if __name__ == '__main__': main()
+if __name__ == '__main__': main(sys.argv[1] if len(sys.argv)>1 else None)

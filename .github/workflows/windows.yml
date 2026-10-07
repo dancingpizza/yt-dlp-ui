@@ -35,9 +35,23 @@ jobs:
         run: python -m PyInstaller packaging/windows.spec --clean --noconfirm
       - name: Verify packaged window opens and closes
         run: python tests/windows_smoke.py
+      - name: Build Russian installer
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) { throw 'Inno Setup compiler not found on the Windows runner' }
+          & $compiler packaging/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify installer, shortcuts and uninstall
+        run: ./tests/installer_smoke.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Videos-YouTube-Windows
           path: dist/Videos YouTube.exe
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Videos-YouTube-Installer
+          path: dist/Videos YouTube Setup.exe
           if-no-files-found: error
           retention-days: 30
