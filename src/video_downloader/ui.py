@@ -1,0 +1,291 @@
+import logging
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import font, ttk
+from urllib.error import URLError
+from .components import Cancelled, ComponentError, ComponentManager
+from .downloads import inspect_video, download_video, validate_url
+from .errors import VideoError
+from .paths import desktop_dir
+from .ui_state import ViewState
+
+UPDATE_TEXT = 'Обновляем приложение.\nПожалуйста, подождите — обычно это занимает несколько минут.'
+
+
+def friendly_error(error: Exception) -> str:
+    if isinstance(error,VideoError):
+        details = error.details.lower()
+        if any(x in details for x in ('sign in','login','cookies','private video','members-only')):
+            return 'Это видео требует входа в аккаунт. Попробуйте другую ссылку.'
+        if any(x in details for x in ('unavailable','not available','removed','404')):
+            return 'Это видео недоступно. Проверьте ссылку или выберите другое видео.'
+        if any(x in details for x in ('timed out','unable to download','network','name resolution')):
+            return 'Не удалось подключиться к сайту. Проверьте интернет и нажмите «Повторить».'
+        return str(error)
+    if isinstance(error,URLError):
+        return 'Не удалось подключиться к интернету. Проверьте подключение и нажмите «Повторить».'
+    if isinstance(error,PermissionError):
+        return 'Не получается сохранить файл. Проверьте доступ к папке и нажмите «Повторить».'
+    if isinstance(error,OSError) and error.errno == 28:
+        return 'На диске недостаточно места. Освободите место и нажмите «Повторить».'
+    if isinstance(error,ComponentError): return str(error)
+    return 'Не удалось завершить действие. Проверьте интернет и нажмите «Повторить».'
+
+
+class App:
+    def __init__(self, root: tk.Tk, manager: ComponentManager):
+        self.root, self.manager = root, manager
+        self.state = ViewState()
+        self.components = None
+        self.video = None
+        self.result = None
+        self.events = queue.Queue()
+        self.cancel = threading.Event()
+        self.worker = None
+        self.closing = False
+        self.next_check = 0.0
+        self.destination = None
+        self._build()
+        root.protocol('WM_DELETE_WINDOW',self.close)
+        root.after(50,self._poll)
+        root.after(100,self._prepare)
+        root.after(60000,self._daily_check)
+
+    def _build(self):
+        root=self.root
+        root.title('Videos YouTube')
+        root.geometry('760x610')
+        root.minsize(650,560)
+        family='Segoe UI' if sys.platform == 'win32' else 'Helvetica'
+        for name in ('TkDefaultFont','TkTextFont','TkMenuFont','TkHeadingFont'):
+            font.nametofont(name).configure(family=family,size=14)
+        style=ttk.Style(root)
+        if 'clam' in style.theme_names(): style.theme_use('clam')
+        style.configure('.',font=(family,14))
+        style.configure('TFrame',background='#f5f7fa')
+        style.configure('TLabel',background='#f5f7fa',foreground='#192735')
+        style.configure('Title.TLabel',font=(family,23,'bold'))
+        style.configure('Hint.TLabel',font=(family,14),foreground='#45566a')
+        style.configure('TButton',padding=(18,12))
+        style.configure('Main.TButton',font=(family,16,'bold'),background='#1764af',foreground='white',padding=(24,14))
+        style.map('Main.TButton',background=[('disabled','#d1d8e0'),('active','#124d89')],foreground=[('disabled','#52606f')])
+        style.configure('TCombobox',padding=8)
+        style.configure('Horizontal.TProgressbar',background='#1764af',troughcolor='#dce4ed')
+        outer=ttk.Frame(root,padding=28)
+        outer.pack(fill='both',expand=True)
+        outer.columnconfigure(0,weight=1)
+        ttk.Label(outer,text='Скачать видео',style='Title.TLabel').grid(row=0,column=0,sticky='w')
+        ttk.Label(outer,text='Скопируйте ссылку на видео и вставьте сюда',style='Hint.TLabel').grid(row=1,column=0,sticky='w',pady=(10,12))
+        urlrow=ttk.Frame(outer)
+        urlrow.grid(row=2,column=0,sticky='ew')
+        urlrow.columnconfigure(0,weight=1)
+        self.url=tk.StringVar()
+        self.entry=ttk.Entry(urlrow,textvariable=self.url,font=(family,16))
+        self.entry.grid(row=0,column=0,sticky='ew',ipady=9)
+        self.paste=ttk.Button(urlrow,text='Вставить ссылку',command=self._paste)
+        self.paste.grid(row=0,column=1,padx=(12,0))
+        self.url.trace_add('write',self._url_changed)
+        self.info=ttk.Label(outer,text='',wraplength=700,font=(family,14,'bold'))
+        self.info.grid(row=3,column=0,sticky='ew',pady=(18,0))
+        self.quality_frame=ttk.Frame(outer)
+        self.quality_frame.grid(row=4,column=0,sticky='ew',pady=(12,0))
+        self.quality_frame.columnconfigure(0,weight=1)
+        ttk.Label(self.quality_frame,text='Качество видео').grid(row=0,column=0,sticky='w',pady=(0,6))
+        self.quality=ttk.Combobox(self.quality_frame,state='readonly',font=(family,14))
+        self.quality.grid(row=1,column=0,sticky='ew')
+        self.quality.bind('<<ComboboxSelected>>',lambda e:self._quality_selected())
+        self.quality_frame.grid_remove()
+        actions=ttk.Frame(outer)
+        actions.grid(row=5,column=0,sticky='ew',pady=20)
+        self.main=ttk.Button(actions,text='Скачать',style='Main.TButton',command=self._main)
+        self.main.pack(side='left')
+        self.stop=ttk.Button(actions,text='Отменить',command=self._cancel)
+        self.open_button=ttk.Button(actions,text='Открыть папку с видео',command=self._open_folder)
+        self.headline=ttk.Label(outer,text='',wraplength=700)
+        self.headline.grid(row=6,column=0,sticky='ew')
+        self.detail=ttk.Label(outer,text='',style='Hint.TLabel',wraplength=700)
+        self.detail.grid(row=7,column=0,sticky='ew',pady=(8,8))
+        self.progress=ttk.Progressbar(outer,mode='indeterminate')
+        self.progress.grid(row=8,column=0,sticky='ew',pady=(0,14))
+        self.progress.grid_remove()
+        outer.rowconfigure(9,weight=1)
+        self.footer=ttk.Label(outer,text='Видео появится на рабочем столе\nв папке «Видео с Ютуба»',style='Hint.TLabel')
+        self.footer.grid(row=10,column=0,sticky='sw',pady=(12,0))
+        root.bind('<Return>',lambda event:self._main() if event.widget != self.paste and event.widget != self.open_button else None)
+        root.bind('<Configure>',lambda event:self._resize() if event.widget == root else None)
+        self.entry.focus_set()
+        self._render()
+
+    def _resize(self):
+        width=max(300,self.root.winfo_width()-60)
+        for widget in (self.info,self.headline,self.detail): widget.configure(wraplength=width)
+
+    def _url_changed(self,*args):
+        self.state.url=self.url.get()
+        if not self.state.busy and self.video:
+            self.video=None
+            self.result=None
+            self.state.phase='idle'
+            self.state.message=''
+            self.state.retry=None
+            self._render()
+
+    def _quality_selected(self): self.state.quality_index=self.quality.current()
+
+    def _paste(self):
+        try:
+            text=self.root.clipboard_get().strip()
+            self.url.set(text)
+            self.entry.focus_set()
+            self.entry.icursor('end')
+        except tk.TclError:
+            self.state.message='Сначала скопируйте ссылку на видео в браузере.'
+            self._render()
+
+    def _work(self,operation,fn):
+        if self.worker and self.worker.is_alive(): return
+        self.cancel=threading.Event()
+        def work():
+            try:
+                result=fn()
+                self.events.put({'type':'complete','operation':operation,'result':result})
+            except Cancelled:
+                self.events.put({'type':'cancelled','operation':operation})
+            except Exception as exc:
+                logging.getLogger(__name__).warning('%s failed: %s',operation,type(exc).__name__)
+                self.events.put({'type':'error','operation':operation,'error':exc})
+        self.worker=threading.Thread(target=work,daemon=False)
+        self.worker.start()
+        self._render()
+
+    def _prepare(self):
+        phase='updating' if self.components else 'preparing'
+        if not self.state.begin(phase): return
+        self.next_check=time.monotonic()+3600
+        self._work('prepare',lambda:self.manager.ensure_ready(self.events.put,self.cancel))
+
+    def _main(self):
+        if self.state.busy or (self.worker and self.worker.is_alive()): return
+        if self.state.retry == 'prepare' or not self.components:
+            self._prepare(); return
+        if self.video and self.state.phase == 'choosing':
+            index=self.quality.current()
+            if not 0 <= index < len(self.video.qualities): return
+            url=self.url.get(); video=self.video; quality=video.qualities[index]
+            if not self.state.begin('downloading'): return
+            self._work('download',lambda:download_video(url,video,quality,self.components,
+                self._destination(),self.events.put,self.cancel))
+        else:
+            try: url=validate_url(self.url.get())
+            except VideoError as exc:
+                self.state.fail(str(exc),'inspect');self._render();self.entry.focus_set();return
+            self.state.begin('inspecting')
+            self._work('inspect',lambda:inspect_video(url,self.components,self.cancel))
+
+    def _destination(self):
+        if self.destination is None: self.destination=desktop_dir()/'Видео с Ютуба'
+        return self.destination
+
+    def _cancel(self):
+        self.cancel.set()
+        self.stop.configure(state='disabled')
+        self.headline.configure(text='Останавливаем скачивание…')
+
+    def _poll(self):
+        try:
+            for _ in range(100):
+                event=self.events.get_nowait()
+                kind=event['type']
+                if kind == 'progress': self._progress(event.get('percent'))
+                elif kind == 'status': self.detail.configure(text=event['message'])
+                elif kind == 'updating':
+                    if self.state.phase in ('updating','preparing'):
+                        self.headline.configure(text=UPDATE_TEXT if self.components else 'Подготавливаем приложение.\nПожалуйста, подождите — обычно это занимает несколько минут.')
+                elif kind == 'complete':
+                    if event['operation'] == 'prepare':
+                        self.components=event['result'];self.state.finish_update()
+                    elif event['operation'] == 'inspect':
+                        self.video=event['result'];self.state.phase='choosing'
+                        self.state.quality_index=self.video.recommended_index
+                    else:
+                        self.result=event['result'];self.state.phase='done';self.state.message='Видео скачано!'
+                    self._render()
+                elif kind == 'cancelled':
+                    self.state.phase='choosing' if self.video else 'idle'
+                    self.state.message='Скачивание отменено. Можно попробовать ещё раз.'
+                    self._render()
+                elif kind == 'error':
+                    if event['operation'] == 'prepare' and self.manager.last_verified:
+                        self.components=self.manager.last_verified
+                        self.state.finish_update('Не удалось обновить. Можно продолжить с текущей версией.')
+                    else:
+                        retry={'prepare':'prepare','inspect':'inspect','download':'download'}[event['operation']]
+                        self.state.fail(friendly_error(event['error']),retry)
+                    self._render()
+        except queue.Empty: pass
+        if self.closing:
+            if not self.worker or not self.worker.is_alive(): self.root.destroy();return
+        self.root.after(50,self._poll)
+
+    def _progress(self,percent):
+        if percent is None:
+            if str(self.progress['mode']) != 'indeterminate': self.progress.configure(mode='indeterminate');self.progress.start(12)
+        else:
+            self.progress.stop();self.progress.configure(mode='determinate',value=max(0,min(100,percent)))
+
+    def _render(self):
+        phase=self.state.phase
+        disabled='disabled' if self.state.busy else 'normal'
+        self.entry.configure(state=disabled);self.paste.configure(state=disabled)
+        self.main.configure(state=disabled)
+        self.stop.pack_forget();self.open_button.pack_forget()
+        if self.state.busy:
+            self.progress.grid();self.progress.configure(mode='indeterminate');self.progress.start(12)
+        else:
+            self.progress.stop();self.progress.grid_remove();self.detail.configure(text='')
+        if self.video and phase in ('choosing','downloading','done','updating','error'):
+            self.info.configure(text=self.video.title)
+            self.quality.configure(values=[q.label for q in self.video.qualities],state='disabled' if self.state.busy else 'readonly')
+            self.quality.current(self.state.quality_index)
+            self.quality_frame.grid()
+        else:
+            self.info.configure(text='');self.quality_frame.grid_remove()
+        if phase == 'preparing': headline='Подготавливаем приложение.\nПожалуйста, подождите — обычно это занимает несколько минут.'
+        elif phase == 'updating': headline=UPDATE_TEXT
+        elif phase == 'inspecting': headline='Находим видео и доступное качество…'
+        elif phase == 'choosing': headline='Качество уже выбрано. Нажмите «Скачать видео».'
+        elif phase == 'downloading':
+            headline='Скачиваем видео. Пожалуйста, подождите.'
+            self.stop.configure(state='normal');self.stop.pack(side='left',padx=(12,0))
+        else: headline=self.state.message
+        self.headline.configure(text=headline)
+        text='Скачать видео' if phase == 'choosing' else 'Повторить' if phase == 'error' else 'Скачать'
+        self.main.configure(text=text)
+        if self.result or (phase == 'error' and self.state.retry == 'download'):
+            self.open_button.pack(side='left',padx=(12,0))
+
+    def _daily_check(self):
+        if not self.closing and not self.state.busy and time.monotonic() >= self.next_check and self.manager.due():
+            self._prepare()
+        if not self.closing: self.root.after(60000,self._daily_check)
+
+    def _open_folder(self):
+        try:
+            folder=self._destination();folder.mkdir(parents=True,exist_ok=True)
+            if sys.platform == 'win32': os.startfile(folder)
+            elif sys.platform == 'darwin': subprocess.Popen(['open',str(folder)])
+            else: subprocess.Popen(['xdg-open',str(folder)])
+        except OSError as exc:
+            self.state.message=friendly_error(exc);self._render()
+
+    def close(self):
+        self.closing=True;self.cancel.set()
+        if self.worker and self.worker.is_alive():
+            self.state.phase='preparing';self._render()
+            self.headline.configure(text='Завершаем работу. Пожалуйста, подождите…')
+        else: self.root.destroy()

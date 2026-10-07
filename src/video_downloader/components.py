@@ -162,6 +162,7 @@ class ComponentManager:
     def __init__(self, root: Path):
         self.root = root
         self.state_path = root / 'state.json'
+        self.last_verified = None
 
     def current(self) -> ComponentPaths | None:
         state = load_state(self.state_path)
@@ -190,6 +191,7 @@ class ComponentManager:
                 for path in (current.ytdlp, current.ffmpeg, current.ffprobe, current.deno):
                     check_cancel(cancel)
                     verify_executable(path)
+                self.last_verified = current
                 if not self.due(): return current
             except (OSError, subprocess.SubprocessError, ComponentError):
                 return self._install(emit, cancel, force=True)
@@ -246,6 +248,7 @@ class ComponentManager:
                     for name in ('LICENSE', 'COPYING', 'NOTICE'):
                         for source in extracted.rglob('*' + name + '*'):
                             if source.is_file(): shutil.copy2(source, install / source.name)
+                    (install / 'manifest.json').write_text(json.dumps({'repo': repo, 'tag': release['tag_name'], 'asset': asset_name, 'url': asset['browser_download_url'], 'sha256': checksum}, indent=2), encoding='utf-8')
                     # Never modify a directory used by an existing process.
                     directory.parent.mkdir(parents=True, exist_ok=True)
                     if directory.exists():
@@ -260,4 +263,5 @@ class ComponentManager:
             paths = self.current()
             if not paths: raise ComponentError('Не удалось подготовить приложение')
             emit({'type': 'progress', 'percent': 100})
+            self.last_verified = paths
             return paths
