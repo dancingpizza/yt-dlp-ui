@@ -1,5 +1,6 @@
 """Exercise the real interactive installer's music control on Windows."""
 import ctypes
+import json
 from ctypes import wintypes as w
 from pathlib import Path
 import subprocess
@@ -16,6 +17,31 @@ def main():
     api.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,ctypes.c_int]
     api.PostMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM]
     api.IsWindowVisible.argtypes=[w.HWND]
+    api.GetClassNameW.argtypes=[w.HWND,w.LPWSTR,ctypes.c_int]
+
+    def describe(hwnd):
+        value=ctypes.create_unicode_buffer(500)
+        kind=ctypes.create_unicode_buffer(100)
+        api.GetWindowTextW(hwnd,value,len(value))
+        api.GetClassNameW(hwnd,kind,len(kind))
+        return {'handle':hwnd,'text':value.value,'class':kind.value,
+                'visible':bool(api.IsWindowVisible(hwnd))}
+
+    def diagnose():
+        allowed=owned_pids()
+        windows=[]
+        def window(hwnd,_):
+            pid=w.DWORD()
+            api.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+            if pid.value in allowed:
+                item=describe(hwnd);item['children']=[]
+                def child(handle,_):
+                    item['children'].append(describe(handle));return True
+                api.EnumChildWindows(hwnd,callback(child),0)
+                windows.append(item)
+            return True
+        api.EnumWindows(callback(window),0)
+        print('Owned installer windows: '+json.dumps(windows,ensure_ascii=True),flush=True)
 
     api.GetWindowThreadProcessId.argtypes=[w.HWND,ctypes.POINTER(w.DWORD)]
     kernel=ctypes.WinDLL('kernel32',use_last_error=True)
@@ -88,6 +114,7 @@ def main():
             yes=find('Да') or find('&Да')
             if yes: api.PostMessageW(yes,0x00F5,0,0)
             time.sleep(.1)
+        if process.poll() is None: diagnose()
         code=process.wait(timeout=10)
         if code not in (0,2): raise RuntimeError(f'Cancelled installer exited with {code}')
         print('Installer music: visible mute control, off/on toggle and cancellation passed')
