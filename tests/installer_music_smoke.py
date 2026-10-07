@@ -17,8 +17,41 @@ def main():
     api.PostMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM]
     api.IsWindowVisible.argtypes=[w.HWND]
 
+    api.GetWindowThreadProcessId.argtypes=[w.HWND,ctypes.POINTER(w.DWORD)]
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    class ProcessEntry(ctypes.Structure):
+        _fields_=[('size',w.DWORD),('usage',w.DWORD),('pid',w.DWORD),
+                  ('heap',ctypes.c_size_t),('module',w.DWORD),('threads',w.DWORD),
+                  ('parent',w.DWORD),('priority',w.LONG),('flags',w.DWORD),('exe',w.WCHAR*260)]
+    kernel.CreateToolhelp32Snapshot.argtypes=[w.DWORD,w.DWORD]
+    kernel.CreateToolhelp32Snapshot.restype=w.HANDLE
+    for name in ('Process32FirstW','Process32NextW'):
+        function=getattr(kernel,name)
+        function.argtypes=[w.HANDLE,ctypes.POINTER(ProcessEntry)]
+        function.restype=w.BOOL
+    kernel.CloseHandle.argtypes=[w.HANDLE]
+
+    def owned_pids():
+        snapshot=kernel.CreateToolhelp32Snapshot(2,0)
+        if snapshot==ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        parents={}
+        entry=ProcessEntry();entry.size=ctypes.sizeof(entry)
+        try:
+            more=kernel.Process32FirstW(snapshot,ctypes.byref(entry))
+            while more:
+                parents[entry.pid]=entry.parent
+                more=kernel.Process32NextW(snapshot,ctypes.byref(entry))
+        finally: kernel.CloseHandle(snapshot)
+        allowed={process.pid}
+        while True:
+            children={pid for pid,parent in parents.items() if parent in allowed}
+            if children.issubset(allowed): return allowed
+            allowed.update(children)
+
     def find(text):
         matches=[]
+        allowed=owned_pids()
         def child(hwnd,_):
             value=ctypes.create_unicode_buffer(500)
             api.GetWindowTextW(hwnd,value,len(value))
@@ -26,7 +59,9 @@ def main():
             return True
         visit=callback(child)
         def window(hwnd,_):
-            api.EnumChildWindows(hwnd,visit,0)
+            pid=w.DWORD()
+            api.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+            if pid.value in allowed: api.EnumChildWindows(hwnd,visit,0)
             return True
         api.EnumWindows(callback(window),0)
         return matches[0] if matches else None
