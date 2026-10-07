@@ -15,7 +15,7 @@ def multilingual(original='ru',original_codec='mp4a.40.2'):
 
 class AudioTests(unittest.TestCase):
     def test_user_video_defaults_to_real_russian_original(self):
-        data=json.loads((Path(__file__).parent/'fixtures/youtube_multilingual.json').read_text())
+        data=json.loads((Path(__file__).parent/'fixtures/youtube_multilingual.json').read_text(encoding='utf-8'))
         video=video_from_metadata(data)
         self.assertEqual(video.audio_tracks[video.recommended_audio_index].language,'ru')
         self.assertTrue(video.qualities[video.recommended_index].selector.endswith('+140-1'))

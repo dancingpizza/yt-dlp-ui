@@ -10,6 +10,7 @@ import threading
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from video_downloader.components import ComponentPaths
+from video_downloader.errors import VideoError
 from video_downloader.downloads import VideoInfo,Quality,download_video,inspect_video
 
 @unittest.skipUnless(os.environ.get('VY_REAL_TOOLS'),'Set VY_REAL_TOOLS and VY_YTDLP/VY_FFMPEG to run actual tool integration')
@@ -59,7 +60,10 @@ class RealToolsTests(unittest.TestCase):
                 self.assertEqual(quality.height,90)
                 self.assertTrue(quality.compatible)
                 self.assertIn('+',quality.selector)
-                result=download_video(url,video,quality,tools,root/'Видео с Ютуба',lambda e:None,threading.Event())
+                try:
+                    result=download_video(url,video,quality,tools,root/'Видео с Ютуба',lambda e:None,threading.Event())
+                except VideoError as exc:
+                    self.fail(f'{exc}: {exc.details}')
                 self.assertEqual(result.suffix,'.mp4')
                 self.assertGreater(MP4(result).info.length,.5)
                 subprocess.run([str(ffmpeg),'-hide_banner','-loglevel','error','-i',str(result),'-map','0:v:0','-map','0:a:0','-f','null','-'],check=True,timeout=30)

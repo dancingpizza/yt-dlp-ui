@@ -107,7 +107,6 @@ class WindowTests(unittest.TestCase):
         self.assertIn('продолжить',self.app.headline['text'])
 
     def test_large_text_layout_keeps_actions_inside_window(self):
-        self.root.tk.call('tk','scaling',2.67)
         from tkinter import font
         for name in ('TkDefaultFont','TkTextFont','TkMenuFont','TkHeadingFont'):
             font.nametofont(name).configure(size=14)

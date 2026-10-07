@@ -67,6 +67,11 @@ class App:
         if icon_path.is_file():
             self.icon=tk.PhotoImage(file=str(icon_path))
             root.iconphoto(True,self.icon)
+        if sys.platform == 'win32':
+            # Keep the full form readable on displays whose DPI leaves little room.
+            native_scaling=float(root.tk.call('tk','scaling'))
+            fit_scaling=max(96/72,(root.winfo_screenheight()-100)/700*96/72)
+            root.tk.call('tk','scaling',min(native_scaling,fit_scaling))
         scale=max(1.0,float(root.tk.call('tk','scaling')) * 72 / 96) if sys.platform == 'win32' else 1.0
         available_width=max(650,root.winfo_screenwidth()-80)
         available_height=max(560,root.winfo_screenheight()-100)
