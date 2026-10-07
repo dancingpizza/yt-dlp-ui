@@ -148,6 +148,17 @@ class App:
     def _resize(self):
         width=max(300,self.root.winfo_width()-60)
         for widget in (self.info,self.headline,self.detail,self.hint,self.footer): widget.configure(wraplength=width)
+        self._video_title()
+
+    def _video_title(self):
+        if not self.video: return
+        title=self.video.title
+        width=max(300,self.root.winfo_width()-60)
+        face=font.Font(font=self.info['font'])
+        if face.measure(title)>width:
+            while title and face.measure(title+'…')>width: title=title[:-1]
+            title+='…'
+        self.info.configure(text=title)
 
     def _fit_height(self):
         if self.root.winfo_width()<100: return
@@ -292,7 +303,7 @@ class App:
         else:
             self.progress.stop();self.progress.grid_remove();self.detail.configure(text='')
         if self.video and phase in ('choosing','downloading','done','updating','error'):
-            self.info.configure(text=self.video.title if len(self.video.title)<=140 else self.video.title[:137]+'…')
+            self._video_title()
             self.quality.configure(values=[q.label for q in self.video.qualities],state='disabled' if self.state.busy else 'readonly')
             self.quality.current(self.state.quality_index)
             if len(self.video.audio_tracks)>1:
@@ -302,13 +313,12 @@ class App:
             else:
                 self.audio_label.grid_remove();self.audio.grid_remove()
             self.quality_frame.grid()
-            self._fit_height()
         else:
             self.info.configure(text='');self.quality_frame.grid_remove()
         if phase == 'preparing': headline='Подготавливаем приложение.\nПожалуйста, подождите — обычно это занимает несколько минут.'
         elif phase == 'updating': headline=UPDATE_TEXT
         elif phase == 'inspecting': headline='Находим видео и доступное качество…'
-        elif phase == 'choosing': headline='Язык и качество уже выбраны. Нажмите «Скачать видео». '
+        elif phase == 'choosing': headline='Язык и качество уже выбраны. Нажмите «Скачать видео».'
         elif phase == 'downloading':
             headline='Скачиваем видео. Пожалуйста, подождите.'
             self.stop.configure(state='normal');self.stop.pack(side='left',padx=(12,0))
@@ -322,6 +332,7 @@ class App:
         if self.url.get().strip(): self.main.pack(side='left',before=self.stop if self.stop.winfo_manager() else self.open_button if self.open_button.winfo_manager() else None)
         if self.result or (phase == 'error' and self.state.retry == 'download'):
             self.open_button.pack(side='left',padx=(12,0))
+        if self.video: self._fit_height()
 
     def _daily_check(self):
         if not self.closing and not self.state.busy and time.monotonic() >= self.next_check and self.manager.due():
