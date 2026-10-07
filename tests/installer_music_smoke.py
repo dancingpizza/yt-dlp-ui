@@ -111,7 +111,8 @@ def main():
         # Inno may ask to confirm leaving the wizard before installation.
         deadline=time.monotonic()+10
         while process.poll() is None and time.monotonic()<deadline:
-            yes=find('Да') or find('&Да')
+            # Native message-box buttons follow the Windows display language.
+            yes=find('Да') or find('&Да') or find('Yes') or find('&Yes')
             if yes: api.PostMessageW(yes,0x00F5,0,0)
             time.sleep(.1)
         if process.poll() is None: diagnose()
