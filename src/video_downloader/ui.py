@@ -93,7 +93,7 @@ class App:
         style.map('Main.TButton',background=[('disabled','#d1d8e0'),('active','#124d89')],foreground=[('disabled','#52606f')])
         style.configure('TCombobox',padding=8)
         style.configure('Horizontal.TProgressbar',background='#1764af',troughcolor='#dce4ed')
-        outer=ttk.Frame(root,padding=28)
+        outer=ttk.Frame(root,padding=(28,12) if available_height<800 else 28)
         outer.pack(fill='both',expand=True)
         outer.columnconfigure(0,weight=1)
         ttk.Label(outer,text='Скачать видео',style='Title.TLabel').grid(row=0,column=0,sticky='w')
@@ -148,18 +148,11 @@ class App:
     def _resize(self):
         width=max(300,self.root.winfo_width()-60)
         for widget in (self.info,self.headline,self.detail,self.hint,self.footer): widget.configure(wraplength=width)
-        self._fit_height()
 
     def _fit_height(self):
         if self.root.winfo_width()<100: return
         self.root.update_idletasks()
         requested=self.root.winfo_reqheight()
-        # Reduce empty margins on short screens while keeping the text size.
-        if requested>self.available_height:
-            self.outer.configure(padding=(28,12))
-            self.footer.grid_configure(pady=(4,0))
-            self.root.update_idletasks()
-            requested=self.root.winfo_reqheight()
         if requested>self.root.winfo_height():
             self.root.geometry(f'{self.root.winfo_width()}x{min(requested,self.available_height)}')
 
@@ -171,7 +164,7 @@ class App:
             self.state.phase='idle'
             self.state.message=''
             self.state.retry=None
-            self._render()
+        self._render()
 
     def _quality_selected(self): self.state.quality_index=self.quality.current()
 
@@ -219,6 +212,7 @@ class App:
 
     def _main(self):
         if self.state.busy or (self.worker and self.worker.is_alive()): return
+        if not self.url.get().strip(): return
         if self.state.retry == 'prepare' or not self.components:
             self._prepare(); return
         if self.video and (self.state.phase == 'choosing' or self.state.retry == 'download'):
@@ -314,7 +308,7 @@ class App:
         if phase == 'preparing': headline='Подготавливаем приложение.\nПожалуйста, подождите — обычно это занимает несколько минут.'
         elif phase == 'updating': headline=UPDATE_TEXT
         elif phase == 'inspecting': headline='Находим видео и доступное качество…'
-        elif phase == 'choosing': headline='Качество уже выбрано. Нажмите «Скачать видео».'
+        elif phase == 'choosing': headline='Язык и качество уже выбраны. Нажмите «Скачать видео». '
         elif phase == 'downloading':
             headline='Скачиваем видео. Пожалуйста, подождите.'
             self.stop.configure(state='normal');self.stop.pack(side='left',padx=(12,0))
@@ -322,8 +316,10 @@ class App:
         if self.state.message and not self.state.busy and self.state.message != headline:
             headline=self.state.message + '\n' + headline
         self.headline.configure(text=headline)
-        text='Скачать видео' if phase == 'choosing' else 'Повторить' if phase == 'error' else 'Скачать'
+        text='Скачать видео' if phase in ('choosing','downloading') else 'Повторить' if phase == 'error' else 'Выбрать качество и язык'
         self.main.configure(text=text)
+        self.main.pack_forget()
+        if self.url.get().strip(): self.main.pack(side='left',before=self.stop if self.stop.winfo_manager() else self.open_button if self.open_button.winfo_manager() else None)
         if self.result or (phase == 'error' and self.state.retry == 'download'):
             self.open_button.pack(side='left',padx=(12,0))
 

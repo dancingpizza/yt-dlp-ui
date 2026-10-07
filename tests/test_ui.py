@@ -47,6 +47,15 @@ class WindowTests(unittest.TestCase):
             time.sleep(.01)
         self.fail('UI did not reach expected state')
 
+    def test_main_button_hidden_until_link_and_explains_next_step(self):
+        self.root.update()
+        self.assertFalse(self.app.main.winfo_ismapped())
+        self.app.url.set('https://example.com/video');self.root.update()
+        self.assertTrue(self.app.main.winfo_ismapped())
+        self.assertEqual(self.app.main['text'],'Выбрать качество и язык')
+        self.app.url.set('   ');self.root.update()
+        self.assertFalse(self.app.main.winfo_ismapped())
+
     def test_paste_inspect_choose_and_update_preserve_url(self):
         with patch.object(self.root, 'clipboard_get', return_value='https://example.com/a'):
             self.app.paste.invoke()
@@ -110,6 +119,7 @@ class WindowTests(unittest.TestCase):
         from tkinter import font
         for name in ('TkDefaultFont','TkTextFont','TkMenuFont','TkHeadingFont'):
             font.nametofont(name).configure(size=14)
+        self.app.url.set('https://example.com/video')
         self.app.video=video_from_metadata({'id':'a','title':'Очень длинное название видео с описанием рецепта ' * 8,'formats':[{'format_id':'22','height':1080,'vcodec':'avc1','acodec':'mp4a','ext':'mp4'}]})
         for phase in ('choosing','downloading','done'):
             self.app.state.phase=phase;self.app._render();self.root.update()
@@ -119,6 +129,7 @@ class WindowTests(unittest.TestCase):
 
     def test_large_text_layout_with_audio_keeps_actions_visible(self):
         from test_audio import multilingual
+        self.app.url.set('https://example.com/video')
         data=multilingual();data['title']='Очень длинное название видео ' * 8
         self.app.video=video_from_metadata(data)
         self.app.state.audio_index=self.app.video.recommended_audio_index
