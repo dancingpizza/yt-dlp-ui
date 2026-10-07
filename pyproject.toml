@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "videos-youtube"
+version = "0.1.0"
+description = "Простое скачивание видео для Windows"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+videos-youtube = "video_downloader.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
