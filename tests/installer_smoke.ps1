@@ -20,19 +20,11 @@ function Assert-InstalledApplication {
     $exe = Join-Path $app 'Videos YouTube.exe'
     if (!(Test-Path $exe)) { throw 'Installed executable is missing' }
     if ((Get-FileHash $exe).Hash -ne (Get-FileHash 'dist\Videos YouTube.exe').Hash) { throw 'Installed EXE differs from the built EXE' }
-    $shell = New-Object -ComObject WScript.Shell
+    $shell = New-Object -ComObject Shell.Application
     foreach ($link in $links) {
         if (!(Test-Path $link)) { throw "Shortcut missing: $link" }
-        $shortcut = $shell.CreateShortcut($link)
-        if ($shortcut.TargetPath -ne $exe) {
-            $explorer = New-Object -ComObject Shell.Application
-            $item = $explorer.NameSpace([IO.Path]::GetDirectoryName($link)).ParseName([IO.Path]::GetFileName($link))
-            $shellTarget = $item.GetLink.Path
-            Write-Host "Shortcut diagnostics: link=$link; bytes=$((Get-Item $link).Length); WScript=$($shortcut.TargetPath); Shell=$shellTarget; expected=$exe"
-            New-Item -ItemType Directory -Path 'dist/installer-diagnostics' -Force | Out-Null
-            Copy-Item $link ('dist/installer-diagnostics/' + [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($link)) + '.lnk')
-            throw 'Wrong shortcut target'
-        }
+        $shortcut = $shell.NameSpace([IO.Path]::GetDirectoryName($link)).ParseName([IO.Path]::GetFileName($link)).GetLink
+        if ($shortcut.Path -ne $exe) { throw "Wrong shortcut target: $($shortcut.Path)" }
         if ($shortcut.WorkingDirectory -ne $app) { throw 'Wrong shortcut working directory' }
     }
     python tests/windows_smoke.py $exe
