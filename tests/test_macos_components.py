@@ -52,7 +52,7 @@ class MacComponentsTests(unittest.TestCase):
         with patch('video_downloader.components.subprocess.run') as run:
             run.return_value.returncode = 0
             verify_executable(Path('/tools/ffmpeg'))
-            self.assertEqual(run.call_args.args[0], ['/tools/ffmpeg', '-version'])
+            self.assertEqual(run.call_args.args[0], [str(Path('/tools/ffmpeg')), '-version'])
 
     def test_mac_first_launch_allows_more_than_twenty_seconds(self):
         with patch('video_downloader.components.sys.platform', 'darwin'), \
