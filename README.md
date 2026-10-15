@@ -1,6 +1,6 @@
 # Videos YouTube
 
-Простое русскоязычное приложение для Windows 11 x64: вставить ссылку,
+Простое русскоязычное приложение для Windows 11 x64 и macOS: вставить ссылку,
 выбрать предложенное качество и скачать видео со звуком на рабочий стол.
 
 ## Для мамы
@@ -87,8 +87,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 -m video_downloader
 ```
 
-Приложение предназначено для Windows; macOS позволяет проверять интерфейс
-и логику, но Windows-компоненты на нём не запускаются. В macOS CI не строить EXE.
+Windows EXE собирается только на Windows. Для macOS есть отдельная сборка `.app` / DMG.
 Тесты настоящего окна пропускаются, если нет Tk или графического сеанса;
 Windows workflow требует их успешного выполнения.
 
@@ -104,6 +103,33 @@ Windows workflow требует их успешного выполнения.
 Нужен Python с Tk. Для создания окружения можно установить
 `packaging/requirements-test.txt` в `.venv`; Deno для macOS загрузить из
 официального релиза, а FFmpeg положить/связать в `.venv/tools/ffmpeg`.
+
+## macOS: приложение и DMG
+
+Сборка `Videos YouTube-macOS-arm64.dmg` предназначена для Mac с Apple Silicon
+(M1 и новее), macOS 11 и новее. Откройте DMG и перетащите приложение в Applications.
+Python и Homebrew пользователю не нужны. Эта сборка имеет техническую ad-hoc
+подпись, без Developer ID и нотариального заверения Apple: при блокировке первого
+запуска откройте «Системные настройки → Конфиденциальность и безопасность →
+Всё равно открыть» после попытки запуска.
+
+На первом запуске автоматически загружаются официальный `yt-dlp_macos`,
+Deno для Apple Silicon и FFmpeg/FFprobe из `eugeneware/ffmpeg-static`.
+Инструменты хранятся в `~/Library/Application Support/VideosYouTube`,
+проверяются контрольными суммами издателей и обновляются с теми же интервалами,
+что на Windows. Видео сохраняются в `~/Desktop/Видео с Ютуба`.
+macOS может запросить доступ к рабочему столу.
+
+Сборка для разработчика на Apple Silicon, Python 3.12+ с Tcl/Tk:
+
+```sh
+python3 -m venv .venv-macos
+.venv-macos/bin/python -m pip install -r packaging/requirements-build.txt
+PYTHON=.venv-macos/bin/python bash packaging/build_macos.sh
+```
+
+Результат: `dist/Videos YouTube.app` и `dist/Videos YouTube-macOS-arm64.dmg`.
+Сборка Intel в этот DMG не входит.
 
 ## Иконка
 

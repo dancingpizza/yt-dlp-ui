@@ -16,6 +16,11 @@
   Условия GPL и соответствующие исходники/конфигурация сборки:
   https://github.com/yt-dlp/FFmpeg-Builds и https://ffmpeg.org/legal.html
   Оригинальные лицензии из архива сохраняются рядом с установленными файлами.
+- macOS: FFmpeg/FFprobe загружаются из eugeneware/ffmpeg-static для текущей
+  архитектуры. Лицензия и описание сборки сохраняются рядом с инструментами.
+  Публикация бинарников, сведения об исходниках и сборке:
+  https://github.com/eugeneware/ffmpeg-static/releases и
+  https://github.com/eugeneware/ffmpeg-static.
 
 Приложение хранит ссылку на конкретный release tag и источник скачивания в
 manifest.json установленной версии. Изменение версии инструмента может менять

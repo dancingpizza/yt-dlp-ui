@@ -15,7 +15,7 @@ def main():
             ctypes.WinDLL('user32').SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         except (OSError,AttributeError): pass
     from .paths import app_dir
-    from .components import ComponentManager, ComponentError, component_lock
+    from .components import ComponentManager, ComponentError, component_lock, macos_tools
     from .ui import App
     import tkinter as tk
     root=tk.Tk()
@@ -24,7 +24,8 @@ def main():
         handler=RotatingFileHandler(folder/'diagnostics.log',maxBytes=256*1024,backupCount=1,encoding='utf-8')
         logging.basicConfig(level=logging.WARNING,handlers=[handler],format='%(asctime)s %(message)s')
         with component_lock(folder / 'session'):
-            App(root,ComponentManager(folder))
+            tools = macos_tools() if sys.platform == 'darwin' else None
+            App(root,ComponentManager(folder, tools=tools))
             root.mainloop()
     except ComponentError as exc:
         from tkinter import messagebox

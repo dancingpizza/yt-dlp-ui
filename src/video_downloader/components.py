@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -38,6 +39,19 @@ TOOLS = {
     'ffmpeg': ('yt-dlp/FFmpeg-Builds', 'ffmpeg-master-latest-win64-gpl.zip', ('ffmpeg.exe', 'ffprobe.exe')),
     'deno': ('denoland/deno', 'deno-x86_64-pc-windows-msvc.zip', ('deno.exe',)),
 }
+
+
+def macos_tools(machine: str | None = None) -> dict:
+    machine = machine or platform.machine()
+    if machine not in ('arm64', 'x86_64'):
+        raise ComponentError('Этот процессор Mac пока не поддерживается.')
+    arch = 'arm64' if machine == 'arm64' else 'x64'
+    deno_arch = 'aarch64' if machine == 'arm64' else 'x86_64'
+    return {
+        'ytdlp': ('yt-dlp/yt-dlp', 'yt-dlp_macos', ('yt-dlp',)),
+        'ffmpeg': ('eugeneware/ffmpeg-static', f'ffmpeg-darwin-{arch}', ('ffmpeg', 'ffprobe')),
+        'deno': ('denoland/deno', f'deno-{deno_arch}-apple-darwin.zip', ('deno',)),
+    }
 
 
 def update_due(last_success: float | None, now: float) -> bool:
@@ -134,9 +148,9 @@ def component_lock(root: Path):
 
 
 def verify_executable(path: Path) -> None:
-    flag = '-version' if path.name in ('ffmpeg.exe', 'ffprobe.exe') else '--version'
+    flag = '-version' if path.name in ('ffmpeg.exe', 'ffprobe.exe', 'ffmpeg', 'ffprobe') else '--version'
     result = subprocess.run([str(path), flag], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, timeout=20,
+                            stderr=subprocess.DEVNULL, timeout=120 if sys.platform == 'darwin' else 20,
                             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
     if result.returncode != 0: raise ComponentError('Не удалось проверить обновление')
 
@@ -159,8 +173,9 @@ def _checksum(asset: dict, release: dict, folder: Path, emit: Emit, cancel: Even
 
 
 class ComponentManager:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, tools: dict | None = None):
         self.root = root
+        self.tools = tools if tools is not None else TOOLS
         self.state_path = root / 'state.json'
         self.last_verified = None
 
@@ -172,7 +187,7 @@ class ComponentManager:
         if not isinstance(entries, dict): return None
         files = {}
         try:
-            for key, (_, _, expected) in TOOLS.items():
+            for key, (_, _, expected) in self.tools.items():
                 record = entries[key]
                 directory = (self.root / record['directory']).resolve()
                 if not directory.is_relative_to(self.root.resolve()): return None
@@ -180,7 +195,10 @@ class ComponentManager:
                     path = directory / name
                     if not path.is_file(): return None
                     files[name] = path
-            return ComponentPaths(files['yt-dlp.exe'], files['ffmpeg.exe'], files['ffprobe.exe'], files['deno.exe'])
+            def tool_file(key):
+                return files[self.tools[key][2][0]]
+            probe = files['ffprobe'] if 'ffprobe' in files else files['ffprobe.exe']
+            return ComponentPaths(tool_file('ytdlp'), tool_file('ffmpeg'), probe, tool_file('deno'))
         except (KeyError, TypeError, OSError): return None
 
     def due(self) -> bool:
@@ -237,7 +255,7 @@ class ComponentManager:
         for staging in self.root.glob('prepare-*'):
             if staging.is_dir() and not staging.is_symlink():
                 shutil.rmtree(staging, ignore_errors=True)
-        for key in TOOLS:
+        for key in self.tools:
             parent = self.root / 'components' / key
             if parent.is_dir():
                 for folder in parent.iterdir():
@@ -260,10 +278,10 @@ class ComponentManager:
         active = state.get('components', {})
         if not isinstance(active, dict): active = {}
         pending = dict(active)
-        for key, (repo, asset_name, expected) in TOOLS.items():
+        for key, (repo, asset_name, expected) in self.tools.items():
             check_cancel(cancel)
             emit({'type': 'status', 'message': {'ytdlp': 'Проверяем инструмент скачивания…',
-                  'ffmpeg': 'Проверяем обработку видео…', 'deno': 'Проверяем поддержку YouTube…'}[key]})
+                  'ffmpeg': 'Проверяем обработку видео…', 'ffprobe': 'Проверяем чтение видео…', 'deno': 'Проверяем поддержку YouTube…'}[key]})
             release = get_release(repo)
             asset = next((a for a in release['assets'] if a['name'] == asset_name), None)
             if not asset: raise ComponentError('Нужный компонент пока недоступен. Попробуйте позже.')
@@ -276,7 +294,7 @@ class ComponentManager:
                 continue
             emit({'type': 'updating'})
             emit({'type': 'status', 'message': {'ytdlp': 'Загружаем инструмент скачивания…',
-                  'ffmpeg': 'Загружаем обработку видео…', 'deno': 'Загружаем поддержку YouTube…'}[key]})
+                  'ffmpeg': 'Загружаем обработку видео…', 'ffprobe': 'Загружаем чтение видео…', 'deno': 'Загружаем поддержку YouTube…'}[key]})
             with tempfile.TemporaryDirectory(prefix='prepare-', dir=self.root) as temp:
                 staging = Path(temp)
                 archive = staging / asset_name
@@ -291,13 +309,34 @@ class ComponentManager:
                     safe_extract(archive, extracted, cancel)
                 else:
                     extracted.mkdir()
-                    shutil.copy2(archive, extracted / asset_name)
+                    shutil.copy2(archive, extracted / expected[0])
+                # The macOS publisher releases FFmpeg and FFprobe as separate binaries.
+                # Install them atomically in one directory so yt-dlp can find both.
+                if asset_name.startswith('ffmpeg-darwin-'):
+                    probe_name = asset_name.replace('ffmpeg-', 'ffprobe-', 1)
+                    probe_asset = next((a for a in release['assets'] if a['name'] == probe_name), None)
+                    if not probe_asset: raise ComponentError('В обновлении отсутствует FFprobe')
+                    probe_checksum = _checksum(probe_asset, release, staging, emit, cancel)
+                    probe_path = extracted / 'ffprobe'
+                    download_file(probe_asset['browser_download_url'], probe_path, emit, cancel)
+                    if not probe_checksum:
+                        raise ComponentError('Не удалось проверить контрольную сумму FFprobe')
+                    with probe_path.open('rb') as stream:
+                        if hashlib.file_digest(stream, 'sha256').hexdigest() != probe_checksum:
+                            raise ComponentError('Обновление загрузилось с ошибкой. Попробуйте ещё раз.')
+                    for suffix in ('LICENSE', 'README'):
+                        notice_name = asset_name.removeprefix('ffmpeg-') + '.' + suffix
+                        notice = next((a for a in release['assets'] if a['name'] == notice_name), None)
+                        if notice:
+                            download_file(notice['browser_download_url'], extracted / suffix, emit, cancel)
                 install = staging / 'install'
                 install.mkdir()
                 for name in expected:
                     matches = list(extracted.rglob(name))
                     if len(matches) != 1: raise ComponentError('В обновлении отсутствует нужный файл')
                     shutil.copy2(matches[0], install / name)
+                    if sys.platform != 'win32':
+                        (install / name).chmod(0o755)
                     check_cancel(cancel)
                     verify_executable(install / name)
                 for name in ('LICENSE', 'COPYING', 'NOTICE'):
