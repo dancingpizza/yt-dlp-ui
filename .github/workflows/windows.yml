@@ -62,3 +62,32 @@ jobs:
           path: dist/Videos YouTube Setup.exe
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'dancingpizza/yt-dlp-ui'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Videos-YouTube-Installer
+      - name: Sign installer metadata
+        env:
+          SIGNING_KEY: ${{ secrets.WINDOWS_UPDATE_SIGNING_KEY }}
+        run: |
+          set -eu
+          mv 'Videos YouTube Setup.exe' Setup.exe
+          version="0.2.$GITHUB_RUN_NUMBER"
+          digest=$(sha256sum Setup.exe | cut -d ' ' -f1)
+          printf 'VideosYouTube-Windows-x64/%s/%s' "$version" "$digest" > payload
+          signature=$(openssl pkeyutl -sign -rawin -inkey <(printf '%s' "$SIGNING_KEY") -in payload | xxd -p -c 128)
+          test "${#signature}" = 128
+          jq -n --arg version "$version" --arg sha256 "$digest" --arg signature "$signature" '$ARGS.named' > update.json
+      - name: Publish signed Windows release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA" || exit 0
+          gh release create "v0.2.$GITHUB_RUN_NUMBER" Setup.exe update.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Видео с Ютуба 0.2.$GITHUB_RUN_NUMBER" --notes "Для установки в Windows 11 x64 скачайте Setup.exe. Программа проверяет обновления автоматически."

@@ -9,6 +9,7 @@ from threading import Event
 from urllib.parse import urlsplit
 from .components import ComponentPaths, Emit, check_cancel
 from .errors import VideoError
+from .login import session_args
 from .paths import safe_filename
 from .processes import run_process
 
@@ -140,15 +141,15 @@ def base_args(components: ComponentPaths) -> list[str]:
             '--ffmpeg-location',str(components.ffmpeg),'--no-warnings']
 
 
-def inspect_video(url: str, components: ComponentPaths, cancel: Event) -> VideoInfo:
-    output = run_process(base_args(components)+['--dump-single-json','--skip-download','--',validate_url(url)],cancel,timeout=120)
+def inspect_video(url: str, components: ComponentPaths, cancel: Event, profile: Path | None = None) -> VideoInfo:
+    output = run_process(base_args(components)+session_args(validate_url(url), profile)+['--dump-single-json','--skip-download','--',validate_url(url)],cancel,timeout=120)
     try: data = json.loads(output)
     except ValueError: raise VideoError('Не удалось прочитать информацию о видео. Попробуйте ещё раз.') from None
     return video_from_metadata(data)
 
 
 def download_video(url: str, video: VideoInfo, quality: Quality, components: ComponentPaths,
-                   destination: Path, emit: Emit, cancel: Event) -> Path:
+                   destination: Path, emit: Emit, cancel: Event, profile: Path | None = None) -> Path:
     url = validate_url(url)
     destination.mkdir(parents=True,exist_ok=True)
     basename = safe_filename(video.title,video.id)
@@ -171,7 +172,7 @@ def download_video(url: str, video: VideoInfo, quality: Quality, components: Com
             elif line.startswith('VYPROCESS:'):
                 emit({'type':'status','message':'Подготавливаем видео…'})
                 emit({'type':'progress','percent':None})
-        args = base_args(components)+['--newline','--no-simulate','--progress','--progress-delta','0.3',
+        args = base_args(components)+session_args(validate_url(url), profile)+['--newline','--no-simulate','--progress','--progress-delta','0.3',
             '--progress-template','download:VYPROGRESS:%(progress)j',
             '--progress-template','postprocess:VYPROCESS:%(progress.status)s',
             '--print','after_move:VYFILE:%(filepath)j',

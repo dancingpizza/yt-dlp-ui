@@ -7,7 +7,9 @@ import threading
 import time
 from pathlib import Path
 import tkinter as tk
-from tkinter import font, ttk
+from tkinter import font, ttk, messagebox
+from .login import open_login
+from .state import load_state, save_state
 from .messages import friendly_error
 from .components import Cancelled, ComponentManager
 from .downloads import inspect_video, download_video, validate_url, select_audio_track
@@ -31,6 +33,9 @@ class App:
         self.closing = False
         self.next_check = 0.0
         self.destination = None
+        self.login_settings = manager.root / 'login.json'
+        self.profile = manager.root / 'youtube-firefox'
+        self.use_login = load_state(self.login_settings).get('enabled') is True
         self._build()
         root.protocol('WM_DELETE_WINDOW',self.close)
         root.after(50,self._poll)
@@ -75,6 +80,8 @@ class App:
         outer.pack(fill='both',expand=True)
         outer.columnconfigure(0,weight=1)
         ttk.Label(outer,text='Скачать видео',style='Title.TLabel').grid(row=0,column=0,sticky='w')
+        self.login = ttk.Button(outer, command=self._login)
+        self.login.grid(row=0, column=0, sticky='e')
         self.hint=ttk.Label(outer,text='Скопируйте ссылку на видео и вставьте сюда',style='Hint.TLabel',wraplength=700)
         self.hint.grid(row=1,column=0,sticky='w',pady=(10,12))
         urlrow=ttk.Frame(outer)
@@ -118,7 +125,7 @@ class App:
         self.footer=ttk.Label(outer,text='Видео появится на рабочем столе\nв папке «Видео с Ютуба»',style='Hint.TLabel')
         self.footer.grid(row=10,column=0,sticky='sw',pady=(12,0))
         self.outer=outer
-        root.bind('<Return>',lambda event:self._main() if event.widget != self.paste and event.widget != self.open_button else None)
+        root.bind('<Return>',lambda event:self._main() if event.widget != self.paste and event.widget not in (self.open_button, self.login) else None)
         root.bind('<Configure>',lambda event:self._resize() if event.widget == root else None)
         self.entry.focus_set()
         self._render()
@@ -199,6 +206,37 @@ class App:
         self.next_check=time.monotonic()+3600
         self._work('prepare',lambda:self.manager.ensure_ready(self.events.put,self.cancel))
 
+    def _login(self):
+        if self.state.busy:
+            return
+        if self.use_login:
+            choice = messagebox.askyesnocancel('YouTube',
+                'Да — открыть Firefox для смены аккаунта или выхода.\n'
+                'Нет — отключить использование аккаунта в приложении.', parent=self.root)
+        else:
+            choice = messagebox.askokcancel('Войти в YouTube',
+                'Включите VPN для всего компьютера. В отдельном окне Firefox нажмите «Войти», '
+                'затем закройте это окно. Используйте его только для YouTube.\n\n'
+                'Разрешить yt-dlp использовать cookies этого профиля для ссылок YouTube до отключения? '
+                'YouTube может ограничить или заблокировать аккаунт.', parent=self.root)
+            if not choice:
+                return
+        if choice is None:
+            return
+        try:
+            if choice:
+                open_login(self.profile)
+            save_state(self.login_settings, {'enabled': choice})
+        except (VideoError, OSError) as error:
+            messagebox.showerror('YouTube', str(error) if isinstance(error, VideoError)
+                                 else 'Не удалось открыть профиль Firefox.', parent=self.root)
+            return
+        self.use_login = choice
+        self._url_changed()
+        self.state.message = ('Войдите в YouTube и закройте окно Firefox.' if choice
+                              else 'Использование аккаунта отключено.')
+        self._render()
+
     def _main(self):
         if self.state.busy or (self.worker and self.worker.is_alive()): return
         if self.state.retry == 'prepare':
@@ -206,19 +244,20 @@ class App:
         if not self.url.get().strip(): return
         if not self.components:
             self._prepare(); return
+        options = {"profile": self.profile} if self.use_login else {}
         if self.video and (self.state.phase == 'choosing' or self.state.retry == 'download'):
             index=self.quality.current()
             if not 0 <= index < len(self.video.qualities): return
             url=self.url.get(); video=self.video; quality=video.qualities[index]
             if not self.state.begin('downloading'): return
             self._work('download',lambda:download_video(url,video,quality,self.components,
-                self._destination(),self.events.put,self.cancel))
+                self._destination(),self.events.put,self.cancel,**options))
         else:
             try: url=validate_url(self.url.get())
             except VideoError as exc:
                 self.state.fail(str(exc),'inspect');self._render();self.entry.focus_set();return
             self.state.begin('inspecting')
-            self._work('inspect',lambda:inspect_video(url,self.components,self.cancel))
+            self._work('inspect',lambda:inspect_video(url,self.components,self.cancel,**options))
 
     def _destination(self):
         if self.destination is None: self.destination=desktop_dir()/'Видео с Ютуба'
@@ -276,6 +315,7 @@ class App:
         phase=self.state.phase
         disabled='disabled' if self.state.busy else 'normal'
         self.entry.configure(state=disabled);self.paste.configure(state=disabled)
+        self.login.configure(state=disabled, text='Аккаунт YouTube' if self.use_login else 'Войти в YouTube')
         self.main.configure(state=disabled)
         self.stop.pack_forget();self.open_button.pack_forget()
         if self.state.busy:

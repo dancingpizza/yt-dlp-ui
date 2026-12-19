@@ -22,7 +22,7 @@ def friendly_error(error: Exception, *, updating: bool = False) -> str:
         if any(x in details for x in ('no space left', 'disk full', 'not enough space', 'errno 28')):
             return 'На диске недостаточно места. Освободите место и нажмите «Повторить».'
         if 'not a bot' in details or 'not a robot' in details:
-            return 'YouTube просит подтвердить, что вы не робот. Попробуйте позже или через другую сеть.'
+            return 'YouTube просит подтвердить, что вы не робот. Откройте вход в YouTube вверху окна и войдите через Firefox.'
         if 'http error 429' in details or 'too many requests' in details:
             return 'YouTube временно ограничил запросы. Попробуйте позже.'
         if 'http error 403' in details:

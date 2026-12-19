@@ -14,7 +14,7 @@ from .components import request
 from .state import load_state, save_state
 from .version import VERSION
 
-REPO = 'dancingpizza/yt-dlp-ui-releases'
+REPO = 'dancingpizza/yt-dlp-ui'
 BASE = f'https://github.com/{REPO}/releases'
 PUBLIC_KEY = bytes.fromhex('573eb1da5ab8fe29683e029283a9c09d7bf1c263f17d294d5be7797e98b65ed0')
 LIMIT = 200 * 1024 * 1024
