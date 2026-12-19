@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from urllib.error import HTTPError
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,9 +72,37 @@ def request(url: str):
     }), timeout=20)
 
 
+def release_assets(repo: str, tag: str, page: str) -> dict:
+    # Only construct download URLs for the requested publisher and release.
+    prefix = f'/{repo}/releases/download/{tag}/'
+    assets = []
+    for row in page.split('</li>'):
+        link = re.search(r'href="' + re.escape(prefix) + r'([A-Za-z0-9._+-]+)"', row)
+        digest = re.search(r'sha256:([0-9a-f]{64})\b', row)
+        if link and digest:
+            name = link[1]
+            assets.append(dict(name=name, id=digest[1], digest=digest[0],
+                               browser_download_url='https://github.com' + prefix + name))
+    if not assets:
+        raise ComponentError('GitHub не показал контрольные суммы файлов. Повторите позже.')
+    return {'tag_name': tag, 'assets': assets}
+
+
 def get_release(repo: str) -> dict:
-    with request(f'https://api.github.com/repos/{repo}/releases/latest') as response:
-        return json.load(response)
+    try:
+        with request(f'https://api.github.com/repos/{repo}/releases/latest') as response:
+            return json.load(response)
+    except HTTPError as error:
+        if error.code not in (403, 429):
+            raise
+        error.close()
+    base = f'https://github.com/{repo}/releases'
+    with request(base + '/latest') as response:
+        tag = response.geturl().removeprefix(base + '/tag/')
+    if not re.fullmatch(r'[a-zA-Z0-9._+-]+', tag) or tag in ('.', '..'):
+        raise ComponentError('Не удалось определить версию на GitHub. Повторите позже.')
+    with request(base + '/expanded_assets/' + tag) as response:
+        return release_assets(repo, tag, response.read().decode('utf-8'))
 
 
 def download_file(url: str, target: Path, emit: Emit, cancel: Event) -> None:
@@ -285,13 +314,23 @@ class ComponentManager:
             release = get_release(repo)
             asset = next((a for a in release['assets'] if a['name'] == asset_name), None)
             if not asset: raise ComponentError('Нужный компонент пока недоступен. Попробуйте позже.')
-            version = re.sub(r'[^a-zA-Z0-9._-]', '_', str(release['tag_name'])) + '-' + str(asset['id'])
+            # The HTML listing has no numeric asset ID. Use the same identity on both paths.
+            digest = asset.get('digest') or ''
+            identity = digest.removeprefix('sha256:') if digest else str(asset['id'])
+            version = re.sub(r'[^a-zA-Z0-9._-]', '_', str(release['tag_name'])) + '-' + identity
             record = active.get(key, {})
             if not isinstance(record, dict): record = {}
             directory = self.root / 'components' / key / version
             installed = (self.root / record.get('directory', '')).resolve()
-            if not force and record.get('version') == version and installed.is_relative_to(self.root.resolve()) and all((installed / name).is_file() for name in expected):
-                continue
+            if (not force and installed.is_relative_to(self.root.resolve())
+                    and all((installed / name).is_file() for name in expected)):
+                if record.get('version') == version:
+                    continue
+                # Existing installations used numeric IDs. Keep their verified files.
+                manifest = load_state(installed / 'manifest.json')
+                if (digest and manifest.get('sha256') == identity
+                        and manifest.get('asset') == asset_name and manifest.get('repo') == repo):
+                    continue
             emit({'type': 'updating'})
             emit({'type': 'status', 'message': {'ytdlp': 'Загружаем инструмент скачивания…',
                   'ffmpeg': 'Загружаем обработку видео…', 'ffprobe': 'Загружаем чтение видео…', 'deno': 'Загружаем поддержку YouTube…'}[key]})

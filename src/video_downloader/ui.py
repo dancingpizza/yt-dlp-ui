@@ -8,36 +8,14 @@ import time
 from pathlib import Path
 import tkinter as tk
 from tkinter import font, ttk
-from urllib.error import URLError
-from .components import Cancelled, ComponentError, ComponentManager
+from .messages import friendly_error
+from .components import Cancelled, ComponentManager
 from .downloads import inspect_video, download_video, validate_url, select_audio_track
 from .errors import VideoError
 from .paths import desktop_dir
 from .ui_state import ViewState
 
-UPDATE_TEXT = 'Обновляем приложение.\nПожалуйста, подождите — обычно это занимает несколько минут.'
-
-
-def friendly_error(error: Exception) -> str:
-    if isinstance(error,VideoError):
-        details = error.details.lower()
-        if any(x in details for x in ('no space left', 'disk full', 'not enough space', 'errno 28')):
-            return 'На диске недостаточно места. Освободите место и нажмите «Повторить».'
-        if any(x in details for x in ('sign in','login','cookies','private video','members-only')):
-            return 'Это видео требует входа в аккаунт. Попробуйте другую ссылку.'
-        if any(x in details for x in ('unavailable','not available','removed','404')):
-            return 'Это видео недоступно. Проверьте ссылку или выберите другое видео.'
-        if any(x in details for x in ('timed out','unable to download','network','name resolution')):
-            return 'Не удалось подключиться к сайту. Проверьте интернет и нажмите «Повторить».'
-        return str(error)
-    if isinstance(error,URLError):
-        return 'Не удалось подключиться к интернету. Проверьте подключение и нажмите «Повторить».'
-    if isinstance(error,PermissionError):
-        return 'Не получается сохранить файл. Проверьте доступ к папке и нажмите «Повторить».'
-    if isinstance(error,OSError) and error.errno == 28:
-        return 'На диске недостаточно места. Освободите место и нажмите «Повторить».'
-    if isinstance(error,ComponentError): return str(error)
-    return 'Не удалось завершить действие. Проверьте интернет и нажмите «Повторить».'
+UPDATE_TEXT = 'Обновляем компоненты.\nПожалуйста, подождите — обычно это занимает несколько минут.'
 
 
 class App:
@@ -223,8 +201,10 @@ class App:
 
     def _main(self):
         if self.state.busy or (self.worker and self.worker.is_alive()): return
+        if self.state.retry == 'prepare':
+            self._prepare(); return
         if not self.url.get().strip(): return
-        if self.state.retry == 'prepare' or not self.components:
+        if not self.components:
             self._prepare(); return
         if self.video and (self.state.phase == 'choosing' or self.state.retry == 'download'):
             index=self.quality.current()
@@ -276,7 +256,7 @@ class App:
                 elif kind == 'error':
                     if event['operation'] == 'prepare' and self.manager.last_verified:
                         self.components=self.manager.last_verified
-                        self.state.finish_update('Не удалось обновить. Можно продолжить с текущей версией.')
+                        self.state.finish_update(friendly_error(event['error'], updating=True))
                     else:
                         retry={'prepare':'prepare','inspect':'inspect','download':'download'}[event['operation']]
                         self.state.fail(friendly_error(event['error']),retry)
@@ -329,7 +309,7 @@ class App:
         text='Скачать видео' if phase in ('choosing','downloading') else 'Повторить' if phase == 'error' else 'Выбрать качество и язык'
         self.main.configure(text=text)
         self.main.pack_forget()
-        if self.url.get().strip(): self.main.pack(side='left',before=self.stop if self.stop.winfo_manager() else self.open_button if self.open_button.winfo_manager() else None)
+        if self.url.get().strip() or self.state.retry == 'prepare': self.main.pack(side='left',before=self.stop if self.stop.winfo_manager() else self.open_button if self.open_button.winfo_manager() else None)
         if self.result or (phase == 'error' and self.state.retry == 'download'):
             self.open_button.pack(side='left',padx=(12,0))
         if self.video: self._fit_height()

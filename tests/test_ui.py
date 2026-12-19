@@ -106,6 +106,15 @@ class WindowTests(unittest.TestCase):
         self.app.state.phase='choosing';self.app._render();self.root.update()
         self.assertFalse(self.app.audio.winfo_ismapped())
 
+    def test_retry_preparation_without_link(self):
+        self.app.state.fail('Ошибка', 'prepare')
+        self.app._render()
+        self.root.update()
+        self.assertTrue(self.app.main.winfo_ismapped())
+        with patch.object(self.app, '_prepare') as prepare:
+            self.app.main.invoke()
+            prepare.assert_called_once()
+
     def test_update_failure_allows_verified_version(self):
         self.manager.last_verified=self.paths
         with patch.object(self.manager,'ensure_ready',side_effect=ComponentError('offline')), self.assertLogs('video_downloader.ui', level='WARNING'):
