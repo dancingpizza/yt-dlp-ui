@@ -17,6 +17,7 @@ def main():
     from .paths import app_dir
     from .components import ComponentManager, ComponentError, component_lock, macos_tools
     from .ui import App
+    from .updater import Updates
     import tkinter as tk
     root=tk.Tk()
     try:
@@ -26,7 +27,9 @@ def main():
         with component_lock(folder / 'session'):
             tools = macos_tools() if sys.platform == 'darwin' else None
             App(root,ComponentManager(folder, tools=tools))
+            updates = Updates(folder)
             root.mainloop()
+            updates.finish()
     except ComponentError as exc:
         from tkinter import messagebox
         messagebox.showinfo('Videos YouTube',str(exc),parent=root)

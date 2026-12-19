@@ -23,14 +23,20 @@ def friendly_error(error: Exception, *, updating: bool = False) -> str:
             return 'На диске недостаточно места. Освободите место и нажмите «Повторить».'
         if 'not a bot' in details or 'not a robot' in details:
             return 'YouTube просит подтвердить, что вы не робот. Попробуйте позже или через другую сеть.'
-        if '429' in details or 'too many requests' in details:
+        if 'http error 429' in details or 'too many requests' in details:
             return 'YouTube временно ограничил запросы. Попробуйте позже.'
-        if '403' in details:
+        if 'http error 403' in details:
             return 'YouTube отказал в скачивании. Заново откройте ссылку в приложении или попробуйте позже.'
         if 'requested format is not available' in details:
             return 'Выбранное качество недоступно. Откройте ссылку заново и выберите другое качество.'
-        if any(x in details for x in ('sign in','login','cookies','private video','members-only')):
-            return 'Это видео требует входа в аккаунт. Попробуйте другую ссылку.'
+        if 'private video' in details or 'members-only' in details:
+            return 'Автор ограничил доступ к видео. Выберите общедоступное видео.'
+        if 'confirm your age' in details or 'age-restricted' in details:
+            return 'YouTube требует подтверждения возраста. Откройте видео в браузере.'
+        if 'sign in' in details or 'login required' in details:
+            return 'YouTube просит войти в аккаунт. Проверьте, открывается ли видео в браузере без входа.'
+        if 'cookies' in details:
+            return 'YouTube не принял запрос приложения. Проверьте доступ к YouTube в браузере и повторите позже.'
         if any(x in details for x in ('unavailable','not available','removed','404')):
             return 'Это видео недоступно. Проверьте ссылку или выберите другое видео.'
         if any(x in details for x in ('timed out','unable to download','network','name resolution')):
